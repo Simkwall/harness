@@ -66,6 +66,34 @@ implementer --submit_handoff--> reviewer --approve----------------------> you (m
 - Role prompts: [roles/implementer.md](roles/implementer.md), [roles/reviewer.md](roles/reviewer.md).
 - No shell for agents yet: they cannot install packages or run tests until stage 3.
 
+## E2E tests in the pipeline (stage 3)
+
+```
+implementer -> tester (Playwright shards, no tokens) -> reviewer -> you
+     ^              | failed                               | blocker/major
+     +--------------+--------------------------------------+   (shared budget of automatic returns)
+```
+
+```bash
+npm run demo:setup   # registers examples/demo-web (counter + 9 Playwright tests) with tests on
+```
+
+- Per project in the UI: *E2E-тесты* on/off, number of shards, install command (default `npm ci`
+  when `node_modules` is missing in the worktree), extra `playwright test` arguments.
+- The coordinator ([test-coordinator.ts](packages/dispatcher/src/test-coordinator.ts)) hands shards
+  to workers as capacity frees up. Stage 3 has one worker, this PC (`HARNESS_LOCAL_SHARDS`, default 2);
+  stage 4 adds the laptop behind the same `TestWorker` interface.
+- Each shard runs `playwright test --shard=i/N --reporter=json,blob` in the task worktree and gets
+  its own `HARNESS_PORT`; make the app's `webServer` listen on it so parallel shards do not clash
+  (see [examples/demo-web/playwright.config.ts](examples/demo-web/playwright.config.ts)).
+- Shard blobs are merged into one HTML report, linked from the board (`/reports/<id>/`).
+- Failed tests go back to the implementer with titles, files and error messages; it cannot run
+  tests itself. A test run that cannot execute (install failed, web server down) marks the task
+  *failed*, not the code: *Доработать* without feedback reruns the tests.
+- A return round in which the implementer changed nothing goes straight to you.
+- Per-test durations are stored in `test_timings` for duration-based shard balancing (stage 5).
+- Playwright version must match the browsers installed on each machine (`npx playwright install`).
+
 ## Stage 0 spike
 
 ```bash

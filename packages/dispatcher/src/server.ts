@@ -1,12 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { describeEvent } from './agent-runner.ts';
 import type { Bus } from './bus.ts';
 import type { Store } from './db.ts';
 import type { Dispatcher } from './dispatcher.ts';
 import type { Governor } from './governor.ts';
-import { HARNESS_ROOT } from './paths.ts';
+import { HARNESS_ROOT, TEST_RUNS_DIR } from './paths.ts';
 import { branchExists, isGitRepo } from './slots.ts';
 
 const WEB_DIR = resolve(HARNESS_ROOT, 'packages', 'web', 'public');
@@ -95,15 +95,23 @@ async function route(d: Deps, req: IncomingMessage, res: ServerResponse, url: UR
   const pm = pathname.match(/^\/api\/projects\/(\d+)$/);
   if (m === 'POST' && pm) {
     const b = await body(req);
+    const opt = <T>(k: string, f: (v: unknown) => T): T | undefined => (b[k] === undefined ? undefined : f(b[k]));
     return sendJson(
       res,
       200,
       d.store.updateProject(Number(pm[1]), {
-        reviewEnabled: b.reviewEnabled === undefined ? undefined : Boolean(b.reviewEnabled),
-        maxReviewRounds: b.maxReviewRounds === undefined ? undefined : Number(b.maxReviewRounds),
+        reviewEnabled: opt('reviewEnabled', Boolean),
+        maxReviewRounds: opt('maxReviewRounds', Number),
+        testEnabled: opt('testEnabled', Boolean),
+        testShards: opt('testShards', Number),
+        testInstall: opt('testInstall', (v) => (v === null ? null : String(v))),
+        testArgs: opt('testArgs', (v) => (v === null ? null : String(v))),
       }),
     );
   }
+
+  const rm = pathname.match(/^\/reports\/(\d+)\/(.*)$/);
+  if (m === 'GET' && rm) return serveReport(res, rm[1]!, rm[2] || 'index.html');
 
   // Agent-facing board API, used by the blackboard MCP server. Authorized by the per-run token.
   if (pathname === '/api/agent/board') {
@@ -184,6 +192,38 @@ function sse(d: Deps, req: IncomingMessage, res: ServerResponse): void {
     clearInterval(ping);
     unsubscribe();
   });
+}
+
+const REPORT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpeg': 'image/jpeg',
+  '.jpg': 'image/jpeg',
+  '.webm': 'video/webm',
+  '.zip': 'application/zip',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/plain; charset=utf-8',
+};
+
+/** Serves a merged Playwright HTML report; paths are confined to that run's html directory. */
+async function serveReport(res: ServerResponse, runId: string, rel: string): Promise<void> {
+  const root = resolve(TEST_RUNS_DIR, runId, 'html');
+  const file = resolve(root, decodeURIComponent(rel));
+  if (file !== root && !file.startsWith(root + sep)) throw new HttpError(403, 'outside report directory');
+  try {
+    const data = await readFile(file);
+    res.writeHead(200, {
+      'content-type': REPORT_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
+      'cache-control': 'no-store',
+    });
+    res.end(data);
+  } catch {
+    throw new HttpError(404, 'report file not found');
+  }
 }
 
 function header(req: IncomingMessage, name: string): string | undefined {

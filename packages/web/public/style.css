@@ -148,8 +148,21 @@ textarea { resize: vertical; }
 .log .run-sep { color: #7aa2f7; }
 
 .project-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.project-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
-.p-name { font-weight: 600; flex: 1 1 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-row { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+.project-row > summary { cursor: pointer; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.project-row > summary .muted { font-size: 12px; }
+.p-settings { display: grid; gap: 8px; margin-top: 10px; }
+.p-settings label { margin: 0; }
+.p-line { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.small { font-size: 12px; margin: 0; overflow-wrap: anywhere; }
+.p-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-passed { color: var(--ok); }
+.t-failed { color: var(--err); }
+.t-error { color: var(--warn); }
+table.shards { border-collapse: collapse; font-size: 12px; margin: 6px 0; }
+table.shards th, table.shards td { text-align: left; padding: 2px 12px 2px 0; }
+table.shards th { color: var(--muted); font-weight: 500; }
+.fail-msg { margin: 4px 0 8px; padding: 6px 8px; background: var(--bg); border-radius: 6px; font: 11px/1.4 var(--mono); white-space: pre-wrap; max-height: 160px; overflow: auto; }
 label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--text); }
 label.inline input[type="checkbox"] { width: auto; }
 label.inline input[type="number"] { width: 56px; padding: 3px 6px; }

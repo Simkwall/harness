@@ -1,7 +1,15 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { AgentRunSummary, BoardEntry, Project, StreamEvent, Task } from '@harness/core';
+import type {
+  AgentRunSummary,
+  BoardEntry,
+  Project,
+  ShardResult,
+  StreamEvent,
+  Task,
+  TestReportPayload,
+} from '@harness/core';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS projects (
@@ -66,6 +74,25 @@ CREATE TABLE IF NOT EXISTS board (
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS board_task ON board(task_id, id);
+CREATE TABLE IF NOT EXISTS test_runs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id      INTEGER NOT NULL REFERENCES tasks(id),
+  commit_sha   TEXT,
+  status       TEXT NOT NULL DEFAULT 'running',
+  shards       INTEGER NOT NULL,
+  report       TEXT,
+  started_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  finished_at  TEXT
+);
+-- Per-test durations, kept for duration-based shard balancing (stage 5).
+CREATE TABLE IF NOT EXISTS test_timings (
+  test_run_id  INTEGER NOT NULL REFERENCES test_runs(id),
+  file         TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  duration_ms  INTEGER NOT NULL,
+  status       TEXT NOT NULL,
+  worker       TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kv (
   key    TEXT PRIMARY KEY,
   value  TEXT NOT NULL,
@@ -98,6 +125,10 @@ function toProject(r: Row): Project {
     baseBranch: String(r.base_branch),
     reviewEnabled: Number(r.review_enabled) === 1,
     maxReviewRounds: Number(r.max_review_rounds),
+    testEnabled: Number(r.test_enabled) === 1,
+    testShards: Number(r.test_shards),
+    testInstall: str(r.test_install),
+    testArgs: str(r.test_args),
     createdAt: String(r.created_at),
   };
 }
@@ -174,6 +205,10 @@ export class Store {
     this.addColumn('projects', 'max_review_rounds', 'INTEGER NOT NULL DEFAULT 2');
     this.addColumn('tasks', 'next_role', `TEXT NOT NULL DEFAULT 'implementer'`);
     this.addColumn('tasks', 'review_rounds', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('projects', 'test_enabled', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('projects', 'test_shards', 'INTEGER NOT NULL DEFAULT 2');
+    this.addColumn('projects', 'test_install', 'TEXT');
+    this.addColumn('projects', 'test_args', 'TEXT');
   }
 
   private addColumn(table: string, column: string, ddl: string): void {
@@ -190,14 +225,18 @@ export class Store {
     return toProject(this.db.prepare(`SELECT * FROM projects WHERE name = ?`).get(name) as Row);
   }
 
-  updateProject(id: number, patch: { reviewEnabled?: boolean; maxReviewRounds?: number }): Project {
-    if (patch.reviewEnabled !== undefined) {
-      this.db.prepare(`UPDATE projects SET review_enabled = ? WHERE id = ?`).run(patch.reviewEnabled ? 1 : 0, id);
-    }
-    if (patch.maxReviewRounds !== undefined) {
-      const n = Math.max(0, Math.min(5, Math.trunc(patch.maxReviewRounds)));
-      this.db.prepare(`UPDATE projects SET max_review_rounds = ? WHERE id = ?`).run(n, id);
-    }
+  updateProject(
+    id: number,
+    patch: Partial<Pick<Project, 'reviewEnabled' | 'maxReviewRounds' | 'testEnabled' | 'testShards' | 'testInstall' | 'testArgs'>>,
+  ): Project {
+    const set = (col: string, v: SQLInputValue) => this.db.prepare(`UPDATE projects SET ${col} = ? WHERE id = ?`).run(v, id);
+    const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.trunc(n) || lo));
+    if (patch.reviewEnabled !== undefined) set('review_enabled', patch.reviewEnabled ? 1 : 0);
+    if (patch.maxReviewRounds !== undefined) set('max_review_rounds', clamp(patch.maxReviewRounds, 0, 5));
+    if (patch.testEnabled !== undefined) set('test_enabled', patch.testEnabled ? 1 : 0);
+    if (patch.testShards !== undefined) set('test_shards', clamp(patch.testShards, 1, 16));
+    if (patch.testInstall !== undefined) set('test_install', patch.testInstall?.trim() || null);
+    if (patch.testArgs !== undefined) set('test_args', patch.testArgs?.trim() || null);
     const p = this.getProject(id);
     if (!p) throw new Error(`project ${id} not found`);
     return p;
@@ -251,10 +290,13 @@ export class Store {
     return (this.db.prepare(`SELECT * FROM tasks ORDER BY id DESC LIMIT ?`).all(limit) as Row[]).map(toTask);
   }
 
-  nextQueued(): Task | null {
-    const r = this.db.prepare(`SELECT * FROM tasks WHERE status = 'queued' ORDER BY id LIMIT 1`).get() as
-      | Row
-      | undefined;
+  /** Oldest queued task whose next step is one of `steps`, skipping ids in `exclude`. */
+  nextQueued(steps: Task['nextRole'][], exclude: number[] = []): Task | null {
+    const stepMarks = steps.map(() => '?').join(', ');
+    const excl = exclude.length ? `AND id NOT IN (${exclude.map(() => '?').join(', ')})` : '';
+    const r = this.db
+      .prepare(`SELECT * FROM tasks WHERE status = 'queued' AND next_role IN (${stepMarks}) ${excl} ORDER BY id LIMIT 1`)
+      .get(...steps, ...exclude) as Row | undefined;
     return r ? toTask(r) : null;
   }
 
@@ -343,6 +385,30 @@ export class Store {
     return this.db
       .prepare(`SELECT type, COUNT(*) AS n FROM events WHERE run_id = ? GROUP BY type ORDER BY n DESC`)
       .all(runId) as Array<{ type: string; n: number }>;
+  }
+
+  // ---- test runs ----
+
+  startTestRun(taskId: number, commitSha: string | null, shards: number): number {
+    const res = this.db
+      .prepare(`INSERT INTO test_runs (task_id, commit_sha, shards) VALUES (?, ?, ?)`)
+      .run(taskId, commitSha, shards);
+    return Number(res.lastInsertRowid);
+  }
+
+  finishTestRun(id: number, report: TestReportPayload, results: ShardResult[]): void {
+    this.db
+      .prepare(`UPDATE test_runs SET status = ?, report = ?, finished_at = datetime('now') WHERE id = ?`)
+      .run(report.status, JSON.stringify(report), id);
+    const ins = this.db.prepare(
+      `INSERT INTO test_timings (test_run_id, file, title, duration_ms, status, worker) VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    for (const r of results) for (const t of r.tests) ins.run(id, t.file, t.title, t.durationMs, t.status, r.worker);
+  }
+
+  /** Marks test runs left 'running' by a crashed dispatcher. */
+  recoverTestRuns(): void {
+    this.db.prepare(`UPDATE test_runs SET status = 'error', finished_at = datetime('now') WHERE status = 'running'`).run();
   }
 
   // ---- key/value (governor state, last limit snapshot) ----

@@ -30,3 +30,9 @@ export const ROLE_SETTINGS: Record<
 
 /** At most this many LLM slots run at once; Pro limits are shared by every session on the account. */
 export const MAX_LLM_SLOTS = 1;
+
+/** Test runs at once. Tests cost no tokens, so they run alongside the LLM slot. */
+export const MAX_TEST_RUNS = 1;
+
+/** Shards this PC runs in parallel (each starts its own browser and app server). */
+export const LOCAL_TEST_CAPACITY = Number(process.env.HARNESS_LOCAL_SHARDS ?? 2);

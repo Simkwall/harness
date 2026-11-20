@@ -10,3 +10,5 @@ export const SLOTS_DIR = resolve(STATE_DIR, 'slots');
 export const SANDBOX_REPO = resolve(STATE_DIR, 'sandbox-repo');
 /** Per-run MCP configs; they contain run tokens and are deleted when the run ends. */
 export const MCP_DIR = resolve(STATE_DIR, 'mcp');
+/** Test run artefacts: shard results, blobs, merged HTML reports (served at /reports/<id>/). */
+export const TEST_RUNS_DIR = resolve(STATE_DIR, 'test-runs');

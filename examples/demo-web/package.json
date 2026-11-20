@@ -1,0 +1,13 @@
+{
+  "name": "demo-web",
+  "private": true,
+  "type": "module",
+  "description": "Tiny web app with Playwright E2E tests, used to exercise the harness test pipeline.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}

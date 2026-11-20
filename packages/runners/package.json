@@ -3,5 +3,11 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Stage 3+: test-runner adapters (Playwright first, then Vitest and pytest): shard, run, merge reports."
+  "description": "Test runner adapters (Playwright first): run one shard, parse its report, merge shard reports. Used by every worker in the pool.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@harness/core": "*"
+  }
 }

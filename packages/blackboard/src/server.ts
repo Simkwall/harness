@@ -9,7 +9,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import type { BoardEntry, HandoffPayload, ReviewPayload, TextPayload } from '@harness/core';
+import type { BoardEntry, HandoffPayload, ReviewPayload, TestReportPayload, TextPayload } from '@harness/core';
 
 const API = process.env.HARNESS_API;
 const TOKEN = process.env.HARNESS_TOKEN;
@@ -61,6 +61,14 @@ function render(v: BoardView): string {
       const p = e.payload as ReviewPayload;
       out.push(`Verdict: ${p.verdict}. ${p.summary}`);
       for (const f of p.findings) out.push(`- [${f.severity}] ${f.file}${f.line ? `:${f.line}` : ''}: ${f.message}`);
+    } else if (e.kind === 'test_report') {
+      const p = e.payload as TestReportPayload;
+      out.push(
+        `E2E ${p.status}: ${p.passed}/${p.total} passed, ${p.failed} failed, ${p.flaky} flaky, ${p.skipped} skipped ` +
+          `(${p.shards.length} shard(s), commit ${p.commitSha?.slice(0, 10) ?? '?'})`,
+      );
+      if (p.error) out.push(`Run error: ${p.error}`);
+      for (const f of p.failures) out.push(`- FAIL ${f.title} (${f.file}${f.line ? `:${f.line}` : ''}): ${f.error.split('\n')[0]}`);
     } else {
       out.push((e.payload as TextPayload).text);
     }

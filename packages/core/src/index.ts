@@ -20,12 +20,23 @@ export interface Project {
   baseBranch: string;
   /** Run a reviewer agent after the implementer (costs a second session per round). */
   reviewEnabled: boolean;
-  /** Automatic implementer <-> reviewer rounds before the task goes to the human anyway. */
+  /** Automatic rounds back to the implementer (failed tests or blocking review) before the human gets it. */
   maxReviewRounds: number;
+  /** Run the project's E2E tests after each implementer round. */
+  testEnabled: boolean;
+  /** Number of Playwright shards. */
+  testShards: number;
+  /** Shell command that installs dependencies in a fresh worktree; null = npm ci / npm install when node_modules is missing. */
+  testInstall: string | null;
+  /** Extra arguments for `playwright test`, e.g. a project filter. */
+  testArgs: string | null;
   createdAt: string;
 }
 
+/** LLM roles. */
 export type PipelineRole = 'implementer' | 'reviewer';
+/** Pipeline steps: LLM roles plus the test run, which costs no tokens. */
+export type TaskStep = PipelineRole | 'tester';
 
 export interface Task {
   id: number;
@@ -42,9 +53,9 @@ export interface Task {
   commitSha: string | null;
   error: string | null;
   attempts: number;
-  /** Role of the next (or current) run. */
-  nextRole: PipelineRole;
-  /** Reviews done since the last human feedback. */
+  /** Step of the next (or current) run. */
+  nextRole: TaskStep;
+  /** Automatic rounds (tests or review sent it back) since the last human feedback. */
   reviewRounds: number;
   createdAt: string;
   updatedAt: string;
@@ -70,8 +81,68 @@ export type BusMessage =
 
 // ---- blackboard: structured handoffs between role sessions instead of copy-paste ----
 
-export type BoardKind = 'handoff' | 'review' | 'feedback' | 'note';
-export type BoardAuthor = PipelineRole | 'human' | 'dispatcher';
+export type BoardKind = 'handoff' | 'review' | 'feedback' | 'note' | 'test_report';
+export type BoardAuthor = TaskStep | 'human' | 'dispatcher';
+
+// ---- tests: shards run by workers (this PC now, the laptop from stage 4) ----
+
+/** 1-based shard index, as in `playwright test --shard=index/total`. */
+export interface ShardSpec {
+  index: number;
+  total: number;
+}
+
+export interface TestFailure {
+  title: string;
+  file: string;
+  line?: number;
+  error: string;
+}
+
+/** Per-test timing, kept for duration-based shard balancing (stage 5). */
+export interface TestTiming {
+  file: string;
+  title: string;
+  durationMs: number;
+  status: string;
+}
+
+export type TestStatus = 'passed' | 'failed' | 'error';
+
+export interface ShardResult {
+  shard: ShardSpec;
+  worker: string;
+  status: TestStatus;
+  exitCode: number | null;
+  durationMs: number;
+  total: number;
+  passed: number;
+  failed: number;
+  flaky: number;
+  skipped: number;
+  failures: TestFailure[];
+  tests: TestTiming[];
+  /** Playwright blob report of this shard, merged into one HTML report afterwards. */
+  blobFile: string | null;
+  error?: string;
+}
+
+/** Board payload of a whole test run (all shards merged). */
+export interface TestReportPayload {
+  status: TestStatus;
+  total: number;
+  passed: number;
+  failed: number;
+  flaky: number;
+  skipped: number;
+  /** Wall-clock time of the run, all shards in parallel. */
+  durationMs: number;
+  shards: Array<{ index: number; total: number; worker: string; status: TestStatus; durationMs: number; tests: number; error?: string }>;
+  failures: TestFailure[];
+  reportUrl: string | null;
+  commitSha: string | null;
+  error?: string;
+}
 
 /** Implementer -> reviewer / human. */
 export interface HandoffPayload {
@@ -107,7 +178,7 @@ export interface BoardEntry {
   runId: number | null;
   author: BoardAuthor;
   kind: BoardKind;
-  payload: HandoffPayload | ReviewPayload | TextPayload;
+  payload: HandoffPayload | ReviewPayload | TextPayload | TestReportPayload;
   createdAt: string;
 }
 

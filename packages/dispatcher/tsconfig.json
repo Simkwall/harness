@@ -13,6 +13,9 @@
     },
     {
       "path": "../blackboard"
+    },
+    {
+      "path": "../runners"
     }
   ]
 }

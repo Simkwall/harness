@@ -10,11 +10,12 @@ const STATUS = {
   rejected: 'отклонена',
 };
 const WINDOW_NAMES = { five_hour: '5 часов', seven_day: '7 дней' };
-const ROLE = { implementer: 'исполнитель', reviewer: 'ревьюер', human: 'ты', dispatcher: 'диспетчер' };
-const KIND = { handoff: 'передача', review: 'ревью', feedback: 'фидбэк', note: 'заметка' };
+const ROLE = { implementer: 'исполнитель', reviewer: 'ревьюер', tester: 'тесты', human: 'ты', dispatcher: 'диспетчер' };
+const KIND = { handoff: 'передача', review: 'ревью', feedback: 'фидбэк', note: 'заметка', test_report: 'E2E-тесты' };
+const TEST_STATUS = { passed: 'прошли', failed: 'упали', error: 'ошибка запуска' };
 const VERDICT = { approve: 'одобрено', changes_requested: 'нужны правки' };
 
-const state = { projects: [], tasks: [], governor: null, selectedId: null, tab: 'log', board: [] };
+const state = { projects: [], tasks: [], governor: null, selectedId: null, tab: 'log', board: [], openProjects: new Set() };
 const $ = (sel) => document.querySelector(sel);
 
 function el(tag, attrs = {}, ...children) {
@@ -114,32 +115,50 @@ function renderProjects() {
           toast(e.message, true);
         }
       };
+      const check = (key, label, title) =>
+        el(
+          'label',
+          { class: 'inline', title },
+          el('input', { type: 'checkbox', checked: p[key], onchange: (ev) => save({ [key]: ev.target.checked }) }),
+          label,
+        );
+      const num = (key, label, min, max, title, disabled) =>
+        el(
+          'label',
+          { class: 'inline', title },
+          label,
+          el('input', { type: 'number', min, max, value: p[key], disabled, onchange: (ev) => save({ [key]: Number(ev.target.value) }) }),
+        );
+      const text = (key, label, placeholder) =>
+        el(
+          'label',
+          {},
+          label,
+          el('input', { value: p[key] ?? '', placeholder, disabled: !p.testEnabled, onchange: (ev) => save({ [key]: ev.target.value }) }),
+        );
+      const badges = [p.testEnabled ? `E2E ×${p.testShards}` : null, p.reviewEnabled ? 'ревью' : null].filter(Boolean).join(' · ');
       return el(
         'li',
-        { class: 'project-row' },
-        el('span', { class: 'p-name', title: p.repoPath }, p.name),
+        {},
         el(
-          'label',
-          { class: 'inline' },
-          el('input', {
-            type: 'checkbox',
-            checked: p.reviewEnabled,
-            onchange: (ev) => save({ reviewEnabled: ev.target.checked }),
-          }),
-          'ревью',
-        ),
-        el(
-          'label',
-          { class: 'inline', title: 'Автоматических раундов исполнитель ↔ ревьюер до передачи тебе' },
-          'раундов',
-          el('input', {
-            type: 'number',
-            min: 0,
-            max: 5,
-            value: p.maxReviewRounds,
-            disabled: !p.reviewEnabled,
-            onchange: (ev) => save({ maxReviewRounds: Number(ev.target.value) }),
-          }),
+          'details',
+          { class: 'project-row', open: state.openProjects.has(p.id), ontoggle: (ev) => (ev.target.open ? state.openProjects.add(p.id) : state.openProjects.delete(p.id)) },
+          el('summary', {}, el('span', { class: 'p-name', title: p.repoPath }, p.name), el('span', { class: 'muted' }, badges || 'только исполнитель')),
+          el(
+            'div',
+            { class: 'p-settings' },
+            el('div', { class: 'p-line' },
+              check('testEnabled', 'E2E-тесты', 'Запускать Playwright после каждого раунда исполнителя (токены не тратит)'),
+              num('testShards', 'шардов', 1, 16, 'На сколько шардов делить прогон', !p.testEnabled),
+            ),
+            el('div', { class: 'p-line' },
+              check('reviewEnabled', 'ревью-агент', 'Вторая сессия Claude после тестов: читает diff и отчёт'),
+              num('maxReviewRounds', 'авто-возвратов', 0, 5, 'Сколько раз тесты или ревьюер могут сами вернуть задачу исполнителю до передачи тебе'),
+            ),
+            text('testInstall', 'Команда установки зависимостей', 'по умолчанию npm ci, если нет node_modules'),
+            text('testArgs', 'Аргументы playwright test', 'например --project=chromium'),
+            el('p', { class: 'muted small' }, `Репозиторий: ${p.repoPath}`),
+          ),
         ),
       );
     }),
@@ -283,6 +302,39 @@ function renderBoardEntry(e) {
         ),
       );
     }
+  } else if (e.kind === 'test_report') {
+    const secs = (ms) => `${(ms / 1000).toFixed(1)} с`;
+    body.push(
+      el(
+        'p',
+        {},
+        el('span', { class: `chip t-${p.status}` }, TEST_STATUS[p.status] ?? p.status),
+        ` ${p.passed}/${p.total} прошли · ${p.failed} упали · ${p.flaky} flaky · ${p.skipped} пропущено · ${secs(p.durationMs)}`,
+        p.reportUrl ? el('span', {}, ' · ', el('a', { href: p.reportUrl, target: '_blank', rel: 'noopener' }, 'HTML-отчёт')) : null,
+      ),
+      el(
+        'table',
+        { class: 'shards' },
+        el('thead', {}, el('tr', {}, el('th', {}, 'шард'), el('th', {}, 'воркер'), el('th', {}, 'статус'), el('th', {}, 'тестов'), el('th', {}, 'время'))),
+        el(
+          'tbody',
+          {},
+          p.shards.map((s) =>
+            el('tr', {}, el('td', {}, `${s.index}/${s.total}`), el('td', {}, s.worker), el('td', {}, TEST_STATUS[s.status] ?? s.status), el('td', {}, String(s.tests)), el('td', {}, secs(s.durationMs))),
+          ),
+        ),
+      ),
+    );
+    if (p.error) body.push(el('p', { class: 'error' }, p.error));
+    if (p.failures.length) {
+      body.push(
+        el(
+          'ul',
+          { class: 'findings' },
+          p.failures.map((f) => el('li', {}, el('span', { class: 'sev sev-blocker' }, 'FAIL'), ` ${f.title} — ${f.file}${f.line ? `:${f.line}` : ''}`, el('pre', { class: 'fail-msg' }, f.error))),
+        ),
+      );
+    }
   } else {
     body.push(el('p', { class: 'pre' }, p.text));
   }
@@ -337,7 +389,7 @@ function renderDetailHead(task) {
     ),
     el('dl', { class: 'kv' },
       el('dt', {}, 'Проект'), el('dd', {}, projectName(task.projectId)),
-      el('dt', {}, 'Следующий шаг'), el('dd', {}, `${ROLE[task.nextRole] ?? task.nextRole} · раундов ревью: ${task.reviewRounds}`),
+      el('dt', {}, 'Следующий шаг'), el('dd', {}, `${ROLE[task.nextRole] ?? task.nextRole} · авто-возвратов: ${task.reviewRounds}`),
       el('dt', {}, 'Ветка'), el('dd', {}, task.branch ?? '—'),
       el('dt', {}, 'Worktree'), el('dd', {}, task.worktree ?? '—'),
       el('dt', {}, 'Сессия'), el('dd', {}, task.sessionId ?? '—'),

@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@harness/core": "*",
-    "@harness/blackboard": "*"
+    "@harness/blackboard": "*",
+    "@harness/runners": "*"
   }
 }

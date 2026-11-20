@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Demo Counter</title>
+</head>
+<body>
+  <h1>Demo Counter</h1>
+  <p>Count: <output id="count" aria-label="count">0</output></p>
+  <button id="inc">+1</button>
+  <button id="dec">-1</button>
+  <button id="reset">Reset</button>
+
+  <h2>Todo</h2>
+  <form id="todo-form">
+    <input id="todo-input" aria-label="new todo" required>
+    <button type="submit">Add</button>
+  </form>
+  <ul id="todos"></ul>
+
+  <script>
+    const out = document.getElementById('count');
+    let n = 0;
+    const show = () => (out.textContent = String(n));
+    document.getElementById('inc').onclick = () => { n++; show(); };
+    document.getElementById('dec').onclick = () => { n--; show(); };
+    document.getElementById('reset').onclick = () => { n = 0; show(); };
+
+    const list = document.getElementById('todos');
+    document.getElementById('todo-form').onsubmit = (e) => {
+      e.preventDefault();
+      const input = document.getElementById('todo-input');
+      const li = document.createElement('li');
+      li.textContent = input.value.trim();
+      li.onclick = () => li.classList.toggle('done');
+      list.append(li);
+      input.value = '';
+    };
+  </script>
+</body>
+</html>

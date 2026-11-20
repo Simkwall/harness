@@ -1,8 +1,17 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/core" },
-    { "path": "packages/blackboard" },
-    { "path": "packages/dispatcher" }
+    {
+      "path": "packages/core"
+    },
+    {
+      "path": "packages/blackboard"
+    },
+    {
+      "path": "packages/runners"
+    },
+    {
+      "path": "packages/dispatcher"
+    }
   ]
 }
