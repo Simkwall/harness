@@ -40,7 +40,10 @@ function loadConfig(): Config {
   });
   const dir = resolve(values.dir ?? process.env.HARNESS_WORKER_DIR ?? resolve(HARNESS_ROOT, '.harness-worker'));
   const file = resolve(values.config ?? resolve(dir, 'config.json'));
-  const fromFile = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Partial<Record<keyof Config, unknown>>) : {};
+  // Windows PowerShell 5.1 writes UTF-8 with a BOM, which JSON.parse rejects.
+  const fromFile = existsSync(file)
+    ? (JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, '')) as Partial<Record<keyof Config, unknown>>)
+    : {};
   const pick = (k: keyof Config, env: string) => values[k as keyof typeof values] ?? process.env[env] ?? (fromFile[k] as string | undefined);
 
   const url = String(pick('url', 'HARNESS_DISPATCHER') ?? '').replace(/\/+$/, '');
