@@ -1,11 +1,31 @@
-// Defaults tuned for a Claude Pro subscription: cheap model, few turns, file tools only.
+// Defaults tuned for a Claude Pro subscription: Sonnet, bounded turns, file tools only.
+// Shell access (Bash) is off for now: agents cannot run installs or tests until stage 3 adds
+// a controlled test runner.
+
+import type { PipelineRole } from '@harness/core';
 
 export const AGENT_DEFAULTS = {
   model: 'sonnet',
-  maxTurns: 8,
+  maxTurns: 25,
   permissionMode: 'acceptEdits' as const,
   allowedTools: ['Read', 'Write', 'Edit', 'Glob', 'Grep'],
-  timeoutMs: 10 * 60_000,
+  timeoutMs: 15 * 60_000,
+};
+
+export const ROLE_SETTINGS: Record<
+  PipelineRole,
+  { maxTurns: number; permissionMode: 'acceptEdits' | 'default'; allowedTools: string[] }
+> = {
+  implementer: {
+    maxTurns: AGENT_DEFAULTS.maxTurns,
+    permissionMode: 'acceptEdits',
+    allowedTools: [...AGENT_DEFAULTS.allowedTools, 'mcp__blackboard__read_board', 'mcp__blackboard__submit_handoff'],
+  },
+  reviewer: {
+    maxTurns: 15,
+    permissionMode: 'default', // read-only: tools not listed below are denied in headless mode
+    allowedTools: ['Read', 'Glob', 'Grep', 'mcp__blackboard__read_board', 'mcp__blackboard__submit_review'],
+  },
 };
 
 /** At most this many LLM slots run at once; Pro limits are shared by every session on the account. */

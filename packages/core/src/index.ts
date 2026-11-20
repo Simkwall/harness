@@ -18,8 +18,14 @@ export interface Project {
   name: string;
   repoPath: string;
   baseBranch: string;
+  /** Run a reviewer agent after the implementer (costs a second session per round). */
+  reviewEnabled: boolean;
+  /** Automatic implementer <-> reviewer rounds before the task goes to the human anyway. */
+  maxReviewRounds: number;
   createdAt: string;
 }
+
+export type PipelineRole = 'implementer' | 'reviewer';
 
 export interface Task {
   id: number;
@@ -36,6 +42,10 @@ export interface Task {
   commitSha: string | null;
   error: string | null;
   attempts: number;
+  /** Role of the next (or current) run. */
+  nextRole: PipelineRole;
+  /** Reviews done since the last human feedback. */
+  reviewRounds: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -55,7 +65,51 @@ export interface GovernorState {
 export type BusMessage =
   | { kind: 'task'; task: Task }
   | { kind: 'run_event'; taskId: number; runId: number; line: string }
-  | { kind: 'governor'; state: GovernorState };
+  | { kind: 'governor'; state: GovernorState }
+  | { kind: 'board'; entry: BoardEntry };
+
+// ---- blackboard: structured handoffs between role sessions instead of copy-paste ----
+
+export type BoardKind = 'handoff' | 'review' | 'feedback' | 'note';
+export type BoardAuthor = PipelineRole | 'human' | 'dispatcher';
+
+/** Implementer -> reviewer / human. */
+export interface HandoffPayload {
+  summary: string;
+  filesChanged: string[];
+  openQuestions: string[];
+  nextSteps: string[];
+}
+
+export type FindingSeverity = 'blocker' | 'major' | 'minor' | 'nit';
+
+export interface ReviewFinding {
+  file: string;
+  line?: number;
+  severity: FindingSeverity;
+  message: string;
+}
+
+/** Reviewer -> implementer / human. */
+export interface ReviewPayload {
+  verdict: 'approve' | 'changes_requested';
+  summary: string;
+  findings: ReviewFinding[];
+}
+
+export interface TextPayload {
+  text: string;
+}
+
+export interface BoardEntry {
+  id: number;
+  taskId: number;
+  runId: number | null;
+  author: BoardAuthor;
+  kind: BoardKind;
+  payload: HandoffPayload | ReviewPayload | TextPayload;
+  createdAt: string;
+}
 
 export type AgentRole = 'planner' | 'implementer' | 'tester' | 'reviewer';
 
@@ -117,21 +171,6 @@ export interface AgentRunSummary {
   error: string | null;
   /** Latest limit snapshot seen during the run; feeds the budget governor. */
   rateLimit: RateLimitInfo | null;
-}
-
-/**
- * Structured handoff between role sessions (stage 2: blackboard).
- * Replaces copy-pasting between Claude windows.
- */
-export interface Handoff {
-  taskId: string;
-  from: AgentRole;
-  to: AgentRole;
-  summary: string;
-  filesChanged: string[];
-  openQuestions: string[];
-  nextSteps: string[];
-  commit?: string;
 }
 
 export function isResultEvent(e: StreamEvent): e is ResultEvent {

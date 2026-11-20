@@ -22,6 +22,8 @@ export interface AgentRunOptions {
   /** Extra system prompt for the role. */
   appendSystemPrompt?: string;
   mcpConfigPath?: string;
+  /** Load only the servers from mcpConfigPath, not the user's own MCP servers. */
+  strictMcpConfig?: boolean;
   timeoutMs?: number;
   /** Aborting kills the claude process; the run ends as 'cancelled'. */
   signal?: AbortSignal;
@@ -39,6 +41,7 @@ export function buildClaudeArgs(o: AgentRunOptions): string[] {
   if (o.resumeSessionId) args.push('--resume', o.resumeSessionId);
   if (o.appendSystemPrompt) args.push('--append-system-prompt', o.appendSystemPrompt);
   if (o.mcpConfigPath) args.push('--mcp-config', o.mcpConfigPath);
+  if (o.strictMcpConfig) args.push('--strict-mcp-config');
   return args;
 }
 

@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@harness/core": "*"
+    "@harness/core": "*",
+    "@harness/blackboard": "*"
   }
 }

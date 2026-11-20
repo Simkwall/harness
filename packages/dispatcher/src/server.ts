@@ -92,6 +92,34 @@ async function route(d: Deps, req: IncomingMessage, res: ServerResponse, url: UR
     return sendJson(res, 201, d.store.ensureProject(name, repoPath, baseBranch));
   }
 
+  const pm = pathname.match(/^\/api\/projects\/(\d+)$/);
+  if (m === 'POST' && pm) {
+    const b = await body(req);
+    return sendJson(
+      res,
+      200,
+      d.store.updateProject(Number(pm[1]), {
+        reviewEnabled: b.reviewEnabled === undefined ? undefined : Boolean(b.reviewEnabled),
+        maxReviewRounds: b.maxReviewRounds === undefined ? undefined : Number(b.maxReviewRounds),
+      }),
+    );
+  }
+
+  // Agent-facing board API, used by the blackboard MCP server. Authorized by the per-run token.
+  if (pathname === '/api/agent/board') {
+    let grant;
+    try {
+      grant = d.dispatcher.grantFor(header(req, 'x-harness-token'));
+    } catch (err) {
+      throw new HttpError(401, (err as Error).message);
+    }
+    if (m === 'GET') return sendJson(res, 200, d.dispatcher.boardView(grant));
+    if (m === 'POST') {
+      const b = await body(req);
+      return sendJson(res, 201, d.dispatcher.agentPost(grant, b.kind, b.payload));
+    }
+  }
+
   if (m === 'POST' && pathname === '/api/tasks') {
     const b = await body(req);
     return sendJson(res, 201, d.dispatcher.createTask(Number(b.projectId), String(b.title ?? ''), String(b.prompt ?? '')));
@@ -118,7 +146,7 @@ async function route(d: Deps, req: IncomingMessage, res: ServerResponse, url: UR
         ...r,
         lines: d.store.eventsForRun(r.id).map(describeEvent),
       }));
-      return sendJson(res, 200, { task, runs });
+      return sendJson(res, 200, { task, runs, board: d.store.boardForTask(id) });
     }
     if (m === 'GET' && action === 'diff') {
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
@@ -156,6 +184,11 @@ function sse(d: Deps, req: IncomingMessage, res: ServerResponse): void {
     clearInterval(ping);
     unsubscribe();
   });
+}
+
+function header(req: IncomingMessage, name: string): string | undefined {
+  const v = req.headers[name];
+  return Array.isArray(v) ? v[0] : v;
 }
 
 async function body(req: IncomingMessage): Promise<Record<string, unknown>> {

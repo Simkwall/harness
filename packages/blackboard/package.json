@@ -3,5 +3,13 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Stage 2: MCP server (stdio) given to every agent session; structured handoffs between roles instead of copy-paste."
+  "description": "MCP server (stdio) given to every agent session: structured handoffs between roles instead of copy-paste.",
+  "exports": {
+    ".": "./src/validate.ts"
+  },
+  "dependencies": {
+    "@harness/core": "*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
 }

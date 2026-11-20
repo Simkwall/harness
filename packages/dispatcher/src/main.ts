@@ -29,7 +29,7 @@ const governor = new Governor(store, bus);
 ensureSandboxRepo(SANDBOX_REPO);
 store.ensureProject('sandbox', SANDBOX_REPO, 'main');
 
-const dispatcher = new Dispatcher(store, bus, governor);
+const dispatcher = new Dispatcher({ store, bus, governor, apiUrl: `http://${host}:${port}` });
 dispatcher.start();
 const server = startServer({ store, bus, governor, dispatcher, host, port });
 

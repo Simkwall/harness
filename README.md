@@ -46,6 +46,26 @@ npm test
 - **Projects**: a built-in `sandbox` project; connect real repos in the UI (path + base branch).
 - The server listens on localhost only and refuses cross-origin POSTs; there is no auth.
 
+## Role pipeline (stage 2)
+
+```
+implementer --submit_handoff--> reviewer --approve----------------------> you (merge / feedback)
+     ^                               |
+     +-- changes_requested ----------+   only blocker/major findings, up to N rounds per project
+```
+
+- Roles talk through the **blackboard** MCP server ([packages/blackboard](packages/blackboard)),
+  not through you. Your feedback (*Доработать*) is posted to the same board.
+- The implementer keeps one Claude session across rounds (`--resume`), so it does not re-read
+  the task. The reviewer starts fresh each round with the task, the handoff and the diff in its
+  prompt, and is read-only (Read/Glob/Grep + board tools).
+- Minor/nit findings never trigger an automatic round: they are left for you.
+- Agent runs load only the blackboard MCP server (`--strict-mcp-config`), not your own servers.
+- Per project in the UI: review on/off and the number of automatic rounds. Each review round is
+  another Claude session, so turn it off for trivial projects to save Pro limits.
+- Role prompts: [roles/implementer.md](roles/implementer.md), [roles/reviewer.md](roles/reviewer.md).
+- No shell for agents yet: they cannot install packages or run tests until stage 3.
+
 ## Stage 0 spike
 
 ```bash

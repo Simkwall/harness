@@ -1,44 +1,64 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { Project, RateLimitInfo, Task } from '@harness/core';
+import type {
+  BoardEntry,
+  HandoffPayload,
+  PipelineRole,
+  Project,
+  RateLimitInfo,
+  ReviewPayload,
+  Task,
+} from '@harness/core';
+import { parseHandoff, parseReview } from '@harness/blackboard';
 import { describeEvent, runAgent } from './agent-runner.ts';
 import type { Bus } from './bus.ts';
-import { AGENT_DEFAULTS, MAX_LLM_SLOTS } from './config.ts';
+import { AGENT_DEFAULTS, MAX_LLM_SLOTS, ROLE_SETTINGS } from './config.ts';
 import type { Store } from './db.ts';
 import type { Governor } from './governor.ts';
-import { HARNESS_ROOT, SLOTS_DIR } from './paths.ts';
+import { HARNESS_ROOT, MCP_DIR, SLOTS_DIR } from './paths.ts';
+import { decideAfterReview, humanFeedbackPrompt, reviewerPrompt } from './pipeline.ts';
 import { branchDiff, commitSlot, createSlot, deleteBranch, mergeIntoBase, removeSlot } from './slots.ts';
 
 const TICK_MS = 2_000;
 const CONTINUE_PROMPT = 'You were interrupted by a usage limit. Continue the task from where you stopped.';
+const BLACKBOARD_SERVER = resolve(HARNESS_ROOT, 'packages', 'blackboard', 'src', 'server.ts');
+
+/** What a run token grants: the agent's own task, as its own role. */
+export interface RunGrant {
+  taskId: number;
+  runId: number;
+  role: PipelineRole;
+}
 
 /**
- * Queue + slot lifecycle.
+ * Queue + slot lifecycle + role pipeline.
  *
- *   queued -> running -> awaiting_review -> (approve) merged
- *                    \-> failed            (reject)  rejected
- *                    \-> queued again      (retry with feedback, or after a usage limit)
+ *   queued(implementer) -> running -> queued(reviewer) -> running -> awaiting_review -> merged
+ *          ^                                                  |                    \-> rejected
+ *          +-------- changes_requested (blocker/major) -------+
  *
- * One worktree per task, kept between runs until the task is merged or rejected.
+ * Without review enabled the implementer goes straight to awaiting_review.
+ * One worktree per task, kept between runs until merge or reject.
  * At most MAX_LLM_SLOTS claude processes run at once.
  */
 export class Dispatcher {
   private readonly running = new Map<number, AbortController>();
+  private readonly grants = new Map<string, RunGrant>();
   private timer: NodeJS.Timeout | null = null;
   private ticking = false;
-  private readonly rolePrompt: string;
   private readonly store: Store;
   private readonly bus: Bus;
   private readonly governor: Governor;
+  private readonly apiUrl: string;
   private readonly maxSlots: number;
 
-  constructor(store: Store, bus: Bus, governor: Governor, maxSlots = MAX_LLM_SLOTS) {
-    this.store = store;
-    this.bus = bus;
-    this.governor = governor;
-    this.maxSlots = maxSlots;
-    const rolePath = resolve(HARNESS_ROOT, 'roles', 'implementer.md');
-    this.rolePrompt = existsSync(rolePath) ? readFileSync(rolePath, 'utf8') : '';
+  constructor(opts: { store: Store; bus: Bus; governor: Governor; apiUrl: string; maxSlots?: number }) {
+    this.store = opts.store;
+    this.bus = opts.bus;
+    this.governor = opts.governor;
+    this.apiUrl = opts.apiUrl;
+    this.maxSlots = opts.maxSlots ?? MAX_LLM_SLOTS;
   }
 
   start(): void {
@@ -86,16 +106,30 @@ export class Dispatcher {
     return this.set(id, { status: 'rejected', worktree: null });
   }
 
-  /** Re-queue with review feedback; the agent resumes its own session so it keeps the context. */
+  /**
+   * Re-queue. With feedback: back to the implementer, who resumes its own session and gets the
+   * feedback (also posted to the board). Without feedback: repeat the step that failed.
+   */
   retry(id: number, feedback: string): Task {
     const task = this.mustGet(id);
     if (!['awaiting_review', 'failed', 'cancelled'].includes(task.status)) {
       throw new Error(`task ${id} is ${task.status}, cannot retry`);
     }
     const text = feedback.trim();
-    const pendingPrompt = task.sessionId
-      ? text || 'Your previous attempt did not finish. Review the state of the worktree and complete the task.'
-      : task.prompt + (text ? `\n\nReviewer feedback:\n${text}` : '');
+    if (text) {
+      this.postBoard({ taskId: id, runId: null, author: 'human', kind: 'feedback', payload: { text } });
+      const pendingPrompt = task.sessionId
+        ? humanFeedbackPrompt(text)
+        : `${task.prompt}\n\nHuman feedback:\n${text}`;
+      const updated = this.set(id, { status: 'queued', nextRole: 'implementer', reviewRounds: 0, pendingPrompt, error: null });
+      this.tick();
+      return updated;
+    }
+    if (task.status === 'awaiting_review') throw new Error('write feedback to send the task back');
+    const pendingPrompt =
+      task.nextRole === 'implementer' && task.sessionId
+        ? 'Your previous attempt did not finish. Review the state of the worktree, complete the task and call submit_handoff.'
+        : task.pendingPrompt;
     const updated = this.set(id, { status: 'queued', pendingPrompt, error: null });
     this.tick();
     return updated;
@@ -119,6 +153,35 @@ export class Dispatcher {
     return branchDiff(project.repoPath, project.baseBranch, task.branch);
   }
 
+  // ---- agent-facing board API (called by the blackboard MCP server with a run token) ----
+
+  grantFor(token: string | undefined): RunGrant {
+    const g = token ? this.grants.get(token) : undefined;
+    if (!g) throw new Error('unknown or expired run token');
+    return g;
+  }
+
+  boardView(grant: RunGrant) {
+    const task = this.mustGet(grant.taskId);
+    const project = this.mustProject(task.projectId);
+    return {
+      task: { id: task.id, title: task.title, prompt: task.prompt, branch: task.branch, baseBranch: project.baseBranch },
+      role: grant.role,
+      entries: this.store.boardForTask(task.id),
+    };
+  }
+
+  agentPost(grant: RunGrant, kind: unknown, payload: unknown): BoardEntry {
+    const raw = (payload ?? {}) as Record<string, unknown>;
+    if (kind === 'handoff' && grant.role === 'implementer') {
+      return this.postBoard({ taskId: grant.taskId, runId: grant.runId, author: 'implementer', kind, payload: parseHandoff(raw) });
+    }
+    if (kind === 'review' && grant.role === 'reviewer') {
+      return this.postBoard({ taskId: grant.taskId, runId: grant.runId, author: 'reviewer', kind, payload: parseReview(raw) });
+    }
+    throw new Error(`${grant.role} cannot post '${String(kind)}'`);
+  }
+
   // ---- scheduling ----
 
   tick(): void {
@@ -128,8 +191,7 @@ export class Dispatcher {
       while (this.running.size < this.maxSlots) {
         const next = this.store.nextQueued();
         if (!next) break;
-        const gate = this.governor.canStart();
-        if (!gate.ok) break;
+        if (!this.governor.canStart().ok) break;
         this.launch(next);
       }
     } finally {
@@ -150,6 +212,9 @@ export class Dispatcher {
   private async execute(taskId: number, ac: AbortController): Promise<void> {
     let task = this.mustGet(taskId);
     const project = this.mustProject(task.projectId);
+    const role = task.nextRole;
+    let token: string | null = null;
+    let mcpConfigPath: string | null = null;
     try {
       const slotId = `p${project.id}-t${task.id}`;
       const branch = task.branch ?? `task/${task.id}-${slug(task.title)}`;
@@ -159,64 +224,154 @@ export class Dispatcher {
           : createSlot({ repoPath: project.repoPath, slotsDir: SLOTS_DIR, slotId, branch, base: project.baseBranch });
       task = this.set(task.id, { branch, worktree: slot.path });
 
-      const prompt = task.pendingPrompt ?? task.prompt;
-      const runId = this.store.startRun({ taskId, slotId, branch, worktree: slot.path, prompt });
+      const prompt =
+        role === 'reviewer'
+          ? reviewerPrompt(task, project, this.latestHandoff(task.id), branchDiff(project.repoPath, project.baseBranch, branch))
+          : (task.pendingPrompt ?? task.prompt);
+      const runId = this.store.startRun({ taskId, slotId, branch, worktree: slot.path, prompt, role });
 
+      token = randomUUID();
+      this.grants.set(token, { taskId, runId, role });
+      mcpConfigPath = this.writeMcpConfig(runId, token, role);
+
+      const settings = ROLE_SETTINGS[role];
       const summary = await runAgent({
         ...AGENT_DEFAULTS,
+        ...settings,
         runId,
         cwd: slot.path,
         prompt,
-        resumeSessionId: task.sessionId ?? undefined,
-        appendSystemPrompt: this.rolePrompt || undefined,
+        // The implementer keeps one session across rounds; the reviewer starts fresh each round.
+        resumeSessionId: role === 'implementer' ? (task.sessionId ?? undefined) : undefined,
+        appendSystemPrompt: rolePrompt(role),
+        mcpConfigPath,
+        strictMcpConfig: true,
         signal: ac.signal,
         onEvent: (e) => {
           this.store.addEvent(runId, e);
           if (e.type === 'rate_limit_event' && e.rate_limit_info) {
             this.governor.recordLimits(e.rate_limit_info as RateLimitInfo);
           }
-          this.bus.emit({ kind: 'run_event', taskId, runId, line: describeEvent(e) });
+          this.bus.emit({ kind: 'run_event', taskId, runId, line: `[${role}] ${describeEvent(e)}` });
         },
       });
       this.store.finishRun(summary);
-      const sessionId = summary.sessionId ?? task.sessionId;
       const attempts = task.attempts + 1;
+      const implementerSession = role === 'implementer' ? (summary.sessionId ?? task.sessionId) : task.sessionId;
 
       switch (summary.status) {
-        case 'succeeded': {
-          const sha = commitSlot(slot, `task #${task.id}: ${task.title} (run ${runId})`);
-          this.store.setCommit(runId, sha);
-          this.set(task.id, {
-            status: 'awaiting_review',
-            sessionId,
-            pendingPrompt: null,
-            commitSha: sha ?? task.commitSha,
-            attempts,
-          });
+        case 'succeeded':
+          if (role === 'implementer') this.afterImplementer(task, project, runId, summary.resultText, implementerSession, attempts, slot);
+          else this.afterReviewer(task, project, runId, attempts);
           break;
-        }
         case 'rate_limited':
           this.governor.onRateLimited(summary.rateLimit);
           this.set(task.id, {
             status: 'queued',
-            sessionId,
-            pendingPrompt: sessionId && sessionId !== task.sessionId ? CONTINUE_PROMPT : prompt,
+            sessionId: implementerSession,
+            pendingPrompt:
+              role === 'implementer' && summary.sessionId && summary.sessionId !== task.sessionId
+                ? CONTINUE_PROMPT
+                : task.pendingPrompt,
             error: summary.error,
             attempts,
           });
           break;
         case 'cancelled':
-          this.set(task.id, { status: 'cancelled', sessionId, error: 'cancelled by user', attempts });
+          this.set(task.id, { status: 'cancelled', sessionId: implementerSession, error: 'cancelled by user', attempts });
           break;
         default:
-          this.set(task.id, { status: 'failed', sessionId, error: summary.error, attempts });
+          this.set(task.id, { status: 'failed', sessionId: implementerSession, error: summary.error, attempts });
       }
     } catch (err) {
       this.set(task.id, { status: 'failed', error: (err as Error).message });
+    } finally {
+      if (token) this.grants.delete(token);
+      if (mcpConfigPath) rmSync(mcpConfigPath, { force: true });
     }
   }
 
+  private afterImplementer(
+    task: Task,
+    project: Project,
+    runId: number,
+    resultText: string | null,
+    sessionId: string | null,
+    attempts: number,
+    slot: { id: string; path: string; branch: string; repoPath: string },
+  ): void {
+    const sha = commitSlot(slot, `task #${task.id}: ${task.title} (run ${runId})`);
+    this.store.setCommit(runId, sha);
+    if (!this.store.boardEntryForRun(runId, 'handoff')) {
+      this.postBoard({
+        taskId: task.id,
+        runId,
+        author: 'dispatcher',
+        kind: 'note',
+        payload: { text: `Implementer finished without submit_handoff. Final message: ${resultText ?? '(none)'}` },
+      });
+    }
+    const review = project.reviewEnabled && project.maxReviewRounds > 0;
+    this.set(task.id, {
+      status: review ? 'queued' : 'awaiting_review',
+      nextRole: review ? 'reviewer' : 'implementer',
+      sessionId,
+      pendingPrompt: null,
+      commitSha: sha ?? task.commitSha,
+      attempts,
+    });
+  }
+
+  private afterReviewer(task: Task, project: Project, runId: number, attempts: number): void {
+    const review = (this.store.boardEntryForRun(runId, 'review')?.payload as ReviewPayload | undefined) ?? null;
+    const rounds = task.reviewRounds + 1;
+    const decision = decideAfterReview(review, rounds, project.maxReviewRounds);
+    if (decision.next === 'implementer') {
+      this.set(task.id, {
+        status: 'queued',
+        nextRole: 'implementer',
+        pendingPrompt: decision.feedback,
+        reviewRounds: rounds,
+        attempts,
+      });
+      return;
+    }
+    if (decision.note) {
+      this.postBoard({ taskId: task.id, runId, author: 'dispatcher', kind: 'note', payload: { text: decision.note } });
+    }
+    this.set(task.id, { status: 'awaiting_review', nextRole: 'implementer', reviewRounds: rounds, attempts });
+  }
+
   // ---- helpers ----
+
+  private latestHandoff(taskId: number): HandoffPayload | null {
+    const handoffs = this.store.boardForTask(taskId).filter((e) => e.kind === 'handoff');
+    return (handoffs.at(-1)?.payload as HandoffPayload | undefined) ?? null;
+  }
+
+  /** Per-run MCP config: only the blackboard server, bound to this run by its token. */
+  private writeMcpConfig(runId: number, token: string, role: PipelineRole): string {
+    mkdirSync(MCP_DIR, { recursive: true });
+    const path = resolve(MCP_DIR, `run-${runId}.json`);
+    const config = {
+      mcpServers: {
+        blackboard: {
+          type: 'stdio',
+          command: process.execPath,
+          args: [BLACKBOARD_SERVER],
+          env: { HARNESS_API: this.apiUrl, HARNESS_TOKEN: token, HARNESS_ROLE: role },
+        },
+      },
+    };
+    writeFileSync(path, JSON.stringify(config, null, 2));
+    return path;
+  }
+
+  private postBoard(e: Omit<BoardEntry, 'id' | 'createdAt'>): BoardEntry {
+    const entry = this.store.addBoardEntry(e);
+    this.bus.emit({ kind: 'board', entry });
+    return entry;
+  }
 
   private dropSlot(task: Task, project: Project, forceDeleteBranch: boolean): void {
     if (task.worktree) removeSlot({ id: '', path: task.worktree, branch: task.branch ?? '', repoPath: project.repoPath });
@@ -244,6 +399,15 @@ export class Dispatcher {
     if (!p) throw new Error(`project ${id} not found`);
     return p;
   }
+}
+
+const rolePrompts = new Map<PipelineRole, string>();
+function rolePrompt(role: PipelineRole): string | undefined {
+  if (!rolePrompts.has(role)) {
+    const path = resolve(HARNESS_ROOT, 'roles', `${role}.md`);
+    rolePrompts.set(role, existsSync(path) ? readFileSync(path, 'utf8') : '');
+  }
+  return rolePrompts.get(role) || undefined;
 }
 
 function slug(s: string): string {

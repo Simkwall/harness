@@ -8,3 +8,5 @@ export const STATE_DIR = resolve(HARNESS_ROOT, '.harness');
 export const DB_FILE = resolve(STATE_DIR, 'state.db');
 export const SLOTS_DIR = resolve(STATE_DIR, 'slots');
 export const SANDBOX_REPO = resolve(STATE_DIR, 'sandbox-repo');
+/** Per-run MCP configs; they contain run tokens and are deleted when the run ends. */
+export const MCP_DIR = resolve(STATE_DIR, 'mcp');

@@ -10,8 +10,11 @@ const STATUS = {
   rejected: 'отклонена',
 };
 const WINDOW_NAMES = { five_hour: '5 часов', seven_day: '7 дней' };
+const ROLE = { implementer: 'исполнитель', reviewer: 'ревьюер', human: 'ты', dispatcher: 'диспетчер' };
+const KIND = { handoff: 'передача', review: 'ревью', feedback: 'фидбэк', note: 'заметка' };
+const VERDICT = { approve: 'одобрено', changes_requested: 'нужны правки' };
 
-const state = { projects: [], tasks: [], governor: null, selectedId: null, tab: 'log' };
+const state = { projects: [], tasks: [], governor: null, selectedId: null, tab: 'log', board: [] };
 const $ = (sel) => document.querySelector(sel);
 
 function el(tag, attrs = {}, ...children) {
@@ -45,6 +48,9 @@ async function api(method, url, body) {
   if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
   return data;
 }
+
+/** SQLite datetime('now') is UTC without a zone marker. */
+const fmtDb = (s) => (s ? new Date(`${s.replace(' ', 'T')}Z`).toLocaleString('ru-RU') : '');
 
 const fmtTime = (ms) =>
   new Date(ms).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -96,6 +102,48 @@ function renderProjects() {
   const current = sel.value;
   sel.replaceChildren(...state.projects.map((p) => el('option', { value: p.id }, `${p.name} (${p.baseBranch})`)));
   if (current) sel.value = current;
+
+  $('#project-list').replaceChildren(
+    ...state.projects.map((p) => {
+      const save = async (patch) => {
+        try {
+          const updated = await api('POST', `/api/projects/${p.id}`, patch);
+          Object.assign(p, updated);
+          renderProjects();
+        } catch (e) {
+          toast(e.message, true);
+        }
+      };
+      return el(
+        'li',
+        { class: 'project-row' },
+        el('span', { class: 'p-name', title: p.repoPath }, p.name),
+        el(
+          'label',
+          { class: 'inline' },
+          el('input', {
+            type: 'checkbox',
+            checked: p.reviewEnabled,
+            onchange: (ev) => save({ reviewEnabled: ev.target.checked }),
+          }),
+          'ревью',
+        ),
+        el(
+          'label',
+          { class: 'inline', title: 'Автоматических раундов исполнитель ↔ ревьюер до передачи тебе' },
+          'раундов',
+          el('input', {
+            type: 'number',
+            min: 0,
+            max: 5,
+            value: p.maxReviewRounds,
+            disabled: !p.reviewEnabled,
+            onchange: (ev) => save({ maxReviewRounds: Number(ev.target.value) }),
+          }),
+        ),
+      );
+    }),
+  );
 }
 
 $('#task-form').addEventListener('submit', async (ev) => {
@@ -162,7 +210,12 @@ function renderTaskList() {
           { type: 'button', 'aria-current': t.id === state.selectedId ? 'true' : 'false', onclick: () => select(t.id) },
           el('span', { class: 't-title' }, `#${t.id} ${t.title}`),
           el('span', { class: `chip s-${t.status}` }, STATUS[t.status] ?? t.status),
-          el('span', { class: 't-meta' }, `${projectName(t.projectId)} · попыток: ${t.attempts}`),
+          el(
+            'span',
+            { class: 't-meta' },
+            `${projectName(t.projectId)} · попыток: ${t.attempts}` +
+              (['queued', 'running'].includes(t.status) ? ` · следующий: ${ROLE[t.nextRole] ?? t.nextRole}` : ''),
+          ),
         ),
       ),
     ),
@@ -175,7 +228,8 @@ async function select(id) {
   state.selectedId = id;
   renderTaskList();
   try {
-    const { task, runs } = await api('GET', `/api/tasks/${id}`);
+    const { task, runs, board } = await api('GET', `/api/tasks/${id}`);
+    state.board = board;
     renderDetail(task, runs);
   } catch (e) {
     toast(e.message, true);
@@ -185,24 +239,59 @@ async function select(id) {
 function renderDetail(task, runs) {
   const log = el('pre', { class: 'log', id: 'log' });
   for (const r of runs) {
-    log.append(el('span', { class: 'run-sep' }, `── run ${r.id} · ${r.status} · ${r.startedAt}\n`));
+    log.append(el('span', { class: 'run-sep' }, `── run ${r.id} · ${ROLE[r.role] ?? r.role} · ${r.status} · ${fmtDb(r.startedAt)}\n`));
     log.append(r.lines.join('\n') + '\n');
   }
   if (!runs.length) log.append('Запусков ещё не было.\n');
 
+  const tab = (id, label) =>
+    el('button', { type: 'button', role: 'tab', 'aria-selected': state.tab === id ? 'true' : 'false', onclick: () => switchTab(id) }, label);
+
   $('#detail').replaceChildren(
     el('div', { id: 'detail-head' }),
-    el(
-      'div',
-      { class: 'tabs', role: 'tablist' },
-      el('button', { type: 'button', role: 'tab', 'aria-selected': state.tab === 'log' ? 'true' : 'false', onclick: () => switchTab('log') }, 'Лог'),
-      el('button', { type: 'button', role: 'tab', 'aria-selected': state.tab === 'diff' ? 'true' : 'false', onclick: () => switchTab('diff') }, 'Diff'),
-    ),
-    log,
+    el('div', { class: 'tabs', role: 'tablist' }, tab('log', 'Лог'), tab('board', `Доска (${state.board.length})`), tab('diff', 'Diff')),
+    state.tab === 'board' ? el('div', { class: 'board', id: 'board' }, renderBoard(state.board)) : log,
   );
   renderDetailHead(task);
   if (state.tab === 'diff') loadDiff(task.id);
-  else log.scrollTop = log.scrollHeight;
+  else if (state.tab === 'log') log.scrollTop = log.scrollHeight;
+}
+
+function renderBoard(entries) {
+  if (!entries.length) return [el('p', { class: 'muted' }, 'На доске пока пусто: здесь появятся передачи исполнителя, ревью и твой фидбэк.')];
+  return entries.map(renderBoardEntry);
+}
+
+function renderBoardEntry(e) {
+  const p = e.payload;
+  const body = [];
+  if (e.kind === 'handoff') {
+    body.push(el('p', {}, p.summary));
+    if (p.filesChanged.length) body.push(el('p', { class: 'muted' }, `Файлы: ${p.filesChanged.join(', ')}`));
+    const list = (title, items) => (items.length ? el('div', {}, el('strong', {}, title), el('ul', {}, items.map((x) => el('li', {}, x)))) : null);
+    body.push(list('Открытые вопросы', p.openQuestions), list('Дальнейшие шаги', p.nextSteps));
+  } else if (e.kind === 'review') {
+    body.push(el('p', {}, el('span', { class: `chip v-${p.verdict}` }, VERDICT[p.verdict] ?? p.verdict), ' ', p.summary));
+    if (p.findings.length) {
+      body.push(
+        el(
+          'ul',
+          { class: 'findings' },
+          p.findings.map((f) =>
+            el('li', {}, el('span', { class: `sev sev-${f.severity}` }, f.severity), ` ${f.file}${f.line ? `:${f.line}` : ''} — ${f.message}`),
+          ),
+        ),
+      );
+    }
+  } else {
+    body.push(el('p', { class: 'pre' }, p.text));
+  }
+  return el(
+    'article',
+    { class: `entry k-${e.kind}` },
+    el('header', {}, el('strong', {}, `${KIND[e.kind] ?? e.kind}`), ` · ${ROLE[e.author] ?? e.author}${e.runId ? ` · run ${e.runId}` : ''} · ${fmtDb(e.createdAt)}`),
+    body,
+  );
 }
 
 function renderDetailHead(task) {
@@ -248,6 +337,7 @@ function renderDetailHead(task) {
     ),
     el('dl', { class: 'kv' },
       el('dt', {}, 'Проект'), el('dd', {}, projectName(task.projectId)),
+      el('dt', {}, 'Следующий шаг'), el('dd', {}, `${ROLE[task.nextRole] ?? task.nextRole} · раундов ревью: ${task.reviewRounds}`),
       el('dt', {}, 'Ветка'), el('dd', {}, task.branch ?? '—'),
       el('dt', {}, 'Worktree'), el('dd', {}, task.worktree ?? '—'),
       el('dt', {}, 'Сессия'), el('dd', {}, task.sessionId ?? '—'),
@@ -304,6 +394,14 @@ function connect() {
         select(msg.task.id); // run started or finished: reload to refresh its header line
       }
     } else if (msg.kind === 'run_event') appendLog(msg.taskId, msg.line);
+    else if (msg.kind === 'board') {
+      if (msg.entry.taskId === state.selectedId) {
+        state.board.push(msg.entry);
+        const tabBtn = document.querySelectorAll('.tabs button')[1];
+        if (tabBtn) tabBtn.textContent = `Доска (${state.board.length})`;
+        $('#board')?.append(renderBoardEntry(msg.entry));
+      }
+    }
     else if (msg.kind === 'governor') {
       state.governor = msg.state;
       renderGovernor();
