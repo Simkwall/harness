@@ -10,7 +10,9 @@
     "node": ">=24"
   },
   "scripts": {
+    "start": "node packages/dispatcher/src/main.ts",
     "typecheck": "tsc -b",
+    "test": "node --test \"packages/*/test/**/*.test.ts\"",
     "spike": "node packages/dispatcher/src/spike.ts",
     "spike:dry": "node packages/dispatcher/src/spike.ts --dry-run"
   },

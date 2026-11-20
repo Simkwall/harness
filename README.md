@@ -27,6 +27,25 @@ only runs tests, which cost no tokens.
 - Node 24+ (uses built-in `node:sqlite` and native TypeScript type stripping, no build step)
 - Git, Claude Code CLI logged in with a claude.ai account (`claude auth status`)
 
+## Dispatcher (stage 1)
+
+```bash
+npm start           # http://127.0.0.1:4317
+npm test
+```
+
+- **Queue**: tasks run one at a time (`MAX_LLM_SLOTS = 1`), each in its own worktree
+  `.harness/slots/p<project>-t<task>` on branch `task/<id>-<slug>`, kept until merge or reject.
+- **Gate**: a finished task waits for review. *Смержить* merges `--no-ff` into the project's base
+  branch (refuses if the main checkout is on another branch or dirty, aborts on conflicts).
+  *Доработать* re-queues with feedback and resumes the agent's own session. *Отклонить* drops
+  the worktree and branch.
+- **Governor**: reads the 5-hour / 7-day utilization that every `claude -p` run reports, stops
+  starting runs above 85% / 90% until the window resets, and pauses on a real limit hit.
+  Manual pause in the top bar. Note: your interactive Claude sessions use the same limits.
+- **Projects**: a built-in `sandbox` project; connect real repos in the UI (path + base branch).
+- The server listens on localhost only and refuses cross-origin POSTs; there is no auth.
+
 ## Stage 0 spike
 
 ```bash

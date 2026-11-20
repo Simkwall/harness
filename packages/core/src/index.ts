@@ -1,7 +1,61 @@
 // Shared types for every harness package (dispatcher, worker, blackboard, web).
 // Keep this package dependency-free: it is imported everywhere.
 
-export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'rate_limited';
+export type RunStatus = 'running' | 'succeeded' | 'failed' | 'rate_limited' | 'cancelled';
+
+export type TaskStatus =
+  | 'queued'
+  | 'running'
+  | 'awaiting_review'
+  | 'failed'
+  | 'cancelled'
+  | 'merged'
+  | 'rejected';
+
+/** A repository the harness works on. Tasks get worktrees cut from `baseBranch`. */
+export interface Project {
+  id: number;
+  name: string;
+  repoPath: string;
+  baseBranch: string;
+  createdAt: string;
+}
+
+export interface Task {
+  id: number;
+  projectId: number;
+  title: string;
+  prompt: string;
+  status: TaskStatus;
+  branch: string | null;
+  worktree: string | null;
+  /** Claude session to resume on the next run (retry with feedback, continue after a limit). */
+  sessionId: string | null;
+  /** What the next run sends to the agent: the task prompt first, then review feedback. */
+  pendingPrompt: string | null;
+  commitSha: string | null;
+  error: string | null;
+  attempts: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GovernorState {
+  paused: boolean;
+  /** True when a human paused the queue; only a human resumes it. */
+  manual: boolean;
+  reason: string | null;
+  /** Unix ms when an automatic pause ends. */
+  until: number | null;
+  limits: RateLimitInfo | null;
+  limitsAt: string | null;
+}
+
+/** Messages pushed to the web UI over SSE. */
+export type BusMessage =
+  | { kind: 'task'; task: Task }
+  | { kind: 'run_event'; taskId: number; runId: number; line: string }
+  | { kind: 'governor'; state: GovernorState };
 
 export type AgentRole = 'planner' | 'implementer' | 'tester' | 'reviewer';
 

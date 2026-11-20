@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Harness Dispatcher</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="conn-dot" title="Связь с диспетчером"></span>
+      <h1>Диспетчерская</h1>
+    </div>
+    <div class="governor" id="governor">
+      <div class="gov-status" id="gov-status">—</div>
+      <div class="gov-windows" id="gov-windows"></div>
+      <button class="btn" id="gov-toggle" type="button">Пауза</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="col col-left">
+      <form class="card" id="task-form" autocomplete="off">
+        <h2>Новая задача</h2>
+        <label>Проект
+          <select name="projectId" id="project-select" required></select>
+        </label>
+        <label>Заголовок
+          <input name="title" required maxlength="120" placeholder="Например: добавить логин-тест">
+        </label>
+        <label>Промпт для агента
+          <textarea name="prompt" required rows="5" placeholder="Что сделать, где, критерии готовности"></textarea>
+        </label>
+        <button class="btn primary" type="submit">В очередь</button>
+      </form>
+
+      <details class="card">
+        <summary>Подключить проект</summary>
+        <form id="project-form" autocomplete="off">
+          <label>Имя <input name="name" required placeholder="my-app"></label>
+          <label>Путь к репозиторию <input name="repoPath" required placeholder="C:\projects\my-app"></label>
+          <label>Базовая ветка <input name="baseBranch" value="main"></label>
+          <button class="btn" type="submit">Добавить</button>
+        </form>
+      </details>
+
+      <div class="card">
+        <h2>Задачи</h2>
+        <ul class="task-list" id="task-list"></ul>
+      </div>
+    </section>
+
+    <section class="col col-right card" id="detail">
+      <p class="muted">Выбери задачу слева.</p>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

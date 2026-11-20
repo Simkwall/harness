@@ -23,6 +23,8 @@ export interface AgentRunOptions {
   appendSystemPrompt?: string;
   mcpConfigPath?: string;
   timeoutMs?: number;
+  /** Aborting kills the claude process; the run ends as 'cancelled'. */
+  signal?: AbortSignal;
   onEvent?: (e: StreamEvent) => void;
 }
 
@@ -74,6 +76,10 @@ export function runAgent(o: AgentRunOptions): Promise<AgentRunSummary> {
       child.kill();
     }, o.timeoutMs ?? 10 * 60_000);
 
+    const onAbort = () => child.kill();
+    if (o.signal?.aborted) onAbort();
+    o.signal?.addEventListener('abort', onAbort, { once: true });
+
     const rl = createInterface({ input: child.stdout });
     rl.on('line', (line) => {
       if (!line.trim()) return;
@@ -98,11 +104,17 @@ export function runAgent(o: AgentRunOptions): Promise<AgentRunSummary> {
 
     child.on('error', (err) => {
       clearTimeout(timer);
+      o.signal?.removeEventListener('abort', onAbort);
       resolvePromise(summary('failed', `spawn failed: ${err.message}`));
     });
 
     child.on('close', (code) => {
       clearTimeout(timer);
+      o.signal?.removeEventListener('abort', onAbort);
+      if (o.signal?.aborted) {
+        resolvePromise(summary('cancelled', 'cancelled by user'));
+        return;
+      }
       const r = result as ResultEvent | null;
       if (looksRateLimited(stderr)) sawLimit = true;
       const failed = code !== 0 || !r || r.is_error === true;
@@ -147,6 +159,13 @@ export function describeEvent(e: StreamEvent): string {
     }
   }
   if (isResultEvent(e)) return `result/${e.subtype ?? ''} turns=${e.num_turns ?? '?'}`;
+  if (e.type === 'rate_limit_event') {
+    const info = e.rate_limit_info as RateLimitInfo | undefined;
+    const windows = Object.entries(info?.unifiedWindows ?? {})
+      .map(([k, w]) => `${k} ${(w.utilization * 100).toFixed(0)}%`)
+      .join(', ');
+    return `limits: ${info?.status ?? '?'}${windows ? ` (${windows})` : ''}`;
+  }
   return e.type + (e.subtype ? `/${e.subtype}` : '');
 }
 

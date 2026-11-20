@@ -1,0 +1,328 @@
+// Dispatcher UI: plain JS, no build step. Data comes from /api/state, live updates over SSE.
+
+const STATUS = {
+  queued: 'в очереди',
+  running: 'работает',
+  awaiting_review: 'ждёт ревью',
+  failed: 'ошибка',
+  cancelled: 'отменена',
+  merged: 'смержена',
+  rejected: 'отклонена',
+};
+const WINDOW_NAMES = { five_hour: '5 часов', seven_day: '7 дней' };
+
+const state = { projects: [], tasks: [], governor: null, selectedId: null, tab: 'log' };
+const $ = (sel) => document.querySelector(sel);
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined) node.append(c);
+  return node;
+}
+
+function toast(msg, isErr = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = `toast show${isErr ? ' err' : ''}`;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.className = 'toast'), isErr ? 7000 : 2500);
+}
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  const data = text && res.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text;
+  if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+  return data;
+}
+
+const fmtTime = (ms) =>
+  new Date(ms).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+// ---------- governor ----------
+
+function renderGovernor() {
+  const g = state.governor;
+  if (!g) return;
+  const status = $('#gov-status');
+  status.textContent = g.paused
+    ? `Пауза: ${g.reason ?? ''}${g.until ? ` · до ${fmtTime(g.until)}` : ''}`
+    : 'Очередь работает';
+  status.classList.toggle('paused', g.paused);
+
+  const btn = $('#gov-toggle');
+  btn.textContent = g.paused ? 'Продолжить' : 'Пауза';
+
+  const windows = Object.entries(g.limits?.unifiedWindows ?? {});
+  $('#gov-windows').replaceChildren(
+    ...(windows.length
+      ? windows.map(([name, w]) => {
+          const pct = Math.round(w.utilization * 100);
+          const stale = w.resetsAt * 1000 < Date.now();
+          return el(
+            'div',
+            { class: 'meter', title: stale ? 'окно уже сброшено, данные устарели' : '' },
+            el('span', {}, `${WINDOW_NAMES[name] ?? name}: ${stale ? '—' : `${pct}%`} · сброс ${fmtTime(w.resetsAt * 1000)}`),
+            el('div', { class: `meter-bar${pct >= 70 ? ' hot' : ''}` }, el('span', { style: `width:${stale ? 0 : pct}%` })),
+          );
+        })
+      : [el('span', { class: 'muted' }, 'лимиты появятся после первого запуска')]),
+  );
+}
+
+$('#gov-toggle').addEventListener('click', async () => {
+  try {
+    state.governor = await api('POST', state.governor?.paused ? '/api/governor/resume' : '/api/governor/pause');
+    renderGovernor();
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+// ---------- projects & task form ----------
+
+function renderProjects() {
+  const sel = $('#project-select');
+  const current = sel.value;
+  sel.replaceChildren(...state.projects.map((p) => el('option', { value: p.id }, `${p.name} (${p.baseBranch})`)));
+  if (current) sel.value = current;
+}
+
+$('#task-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try {
+    const task = await api('POST', '/api/tasks', {
+      projectId: Number(f.get('projectId')),
+      title: f.get('title'),
+      prompt: f.get('prompt'),
+    });
+    ev.target.reset();
+    renderProjects();
+    upsertTask(task);
+    select(task.id);
+    toast(`Задача #${task.id} в очереди`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+$('#project-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try {
+    const p = await api('POST', '/api/projects', Object.fromEntries(f));
+    if (!state.projects.some((x) => x.id === p.id)) state.projects.push(p);
+    renderProjects();
+    $('#project-select').value = p.id;
+    ev.target.reset();
+    toast(`Проект ${p.name} подключён`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+// ---------- task list ----------
+
+function upsertTask(task) {
+  const i = state.tasks.findIndex((t) => t.id === task.id);
+  if (i >= 0) state.tasks[i] = task;
+  else state.tasks.unshift(task);
+  renderTaskList();
+  if (task.id === state.selectedId) renderDetailHead(task);
+}
+
+function projectName(id) {
+  return state.projects.find((p) => p.id === id)?.name ?? `#${id}`;
+}
+
+function renderTaskList() {
+  const list = $('#task-list');
+  if (!state.tasks.length) {
+    list.replaceChildren(el('li', { class: 'muted' }, 'Пока пусто'));
+    return;
+  }
+  list.replaceChildren(
+    ...state.tasks.map((t) =>
+      el(
+        'li',
+        {},
+        el(
+          'button',
+          { type: 'button', 'aria-current': t.id === state.selectedId ? 'true' : 'false', onclick: () => select(t.id) },
+          el('span', { class: 't-title' }, `#${t.id} ${t.title}`),
+          el('span', { class: `chip s-${t.status}` }, STATUS[t.status] ?? t.status),
+          el('span', { class: 't-meta' }, `${projectName(t.projectId)} · попыток: ${t.attempts}`),
+        ),
+      ),
+    ),
+  );
+}
+
+// ---------- task detail ----------
+
+async function select(id) {
+  state.selectedId = id;
+  renderTaskList();
+  try {
+    const { task, runs } = await api('GET', `/api/tasks/${id}`);
+    renderDetail(task, runs);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function renderDetail(task, runs) {
+  const log = el('pre', { class: 'log', id: 'log' });
+  for (const r of runs) {
+    log.append(el('span', { class: 'run-sep' }, `── run ${r.id} · ${r.status} · ${r.startedAt}\n`));
+    log.append(r.lines.join('\n') + '\n');
+  }
+  if (!runs.length) log.append('Запусков ещё не было.\n');
+
+  $('#detail').replaceChildren(
+    el('div', { id: 'detail-head' }),
+    el(
+      'div',
+      { class: 'tabs', role: 'tablist' },
+      el('button', { type: 'button', role: 'tab', 'aria-selected': state.tab === 'log' ? 'true' : 'false', onclick: () => switchTab('log') }, 'Лог'),
+      el('button', { type: 'button', role: 'tab', 'aria-selected': state.tab === 'diff' ? 'true' : 'false', onclick: () => switchTab('diff') }, 'Diff'),
+    ),
+    log,
+  );
+  renderDetailHead(task);
+  if (state.tab === 'diff') loadDiff(task.id);
+  else log.scrollTop = log.scrollHeight;
+}
+
+function renderDetailHead(task) {
+  const head = $('#detail-head');
+  if (!head) return;
+  const canRetry = ['awaiting_review', 'failed', 'cancelled'].includes(task.status);
+  const feedback = canRetry
+    ? el('textarea', { id: 'feedback', rows: 3, placeholder: 'Фидбэк для доработки (агент продолжит свою сессию)' })
+    : null;
+
+  const act = (label, path, cls, confirmText) =>
+    el('button', {
+      type: 'button',
+      class: `btn ${cls ?? ''}`,
+      onclick: async (ev) => {
+        if (confirmText && !confirm(confirmText)) return;
+        ev.target.disabled = true;
+        try {
+          const body = path === 'retry' ? { feedback: $('#feedback')?.value ?? '' } : {};
+          upsertTask(await api('POST', `/api/tasks/${task.id}/${path}`, body));
+          if (path === 'retry' || path === 'approve') select(task.id);
+        } catch (e) {
+          toast(e.message, true);
+        } finally {
+          ev.target.disabled = false;
+        }
+      },
+    }, label);
+
+  const buttons = [];
+  if (task.status === 'awaiting_review') buttons.push(act('Смержить', 'approve', 'primary', `Смержить ветку ${task.branch} в базовую ветку проекта?`));
+  if (canRetry) buttons.push(act('Доработать', 'retry'));
+  if (task.status === 'running' || task.status === 'queued') buttons.push(act('Отменить', 'cancel', 'danger'));
+  if (!['running', 'merged', 'rejected'].includes(task.status)) {
+    buttons.push(act('Отклонить', 'reject', 'danger', 'Удалить worktree и ветку задачи? Работа агента будет потеряна.'));
+  }
+
+  head.replaceChildren(
+    ...[
+    el('div', { class: 'detail-head' },
+      el('h2', {}, `#${task.id} ${task.title}`),
+      el('span', { class: `chip s-${task.status}` }, STATUS[task.status] ?? task.status),
+    ),
+    el('dl', { class: 'kv' },
+      el('dt', {}, 'Проект'), el('dd', {}, projectName(task.projectId)),
+      el('dt', {}, 'Ветка'), el('dd', {}, task.branch ?? '—'),
+      el('dt', {}, 'Worktree'), el('dd', {}, task.worktree ?? '—'),
+      el('dt', {}, 'Сессия'), el('dd', {}, task.sessionId ?? '—'),
+      el('dt', {}, 'Коммит'), el('dd', {}, task.commitSha?.slice(0, 10) ?? '—'),
+    ),
+    el('p', { class: 'prompt' }, task.prompt),
+    task.error ? el('p', { class: 'error' }, task.error) : null,
+    feedback,
+    el('div', { class: 'actions' }, buttons),
+    ].filter(Boolean), // replaceChildren would print null as text
+  );
+}
+
+function switchTab(tab) {
+  state.tab = tab;
+  if (state.selectedId) select(state.selectedId);
+}
+
+async function loadDiff(id) {
+  try {
+    const text = await api('GET', `/api/tasks/${id}/diff`);
+    const log = $('#log');
+    if (log) log.textContent = text || 'Изменений нет (или ветка уже удалена).';
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function appendLog(taskId, line) {
+  if (taskId !== state.selectedId || state.tab !== 'log') return;
+  const log = $('#log');
+  if (!log) return;
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  log.append(line + '\n');
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+// ---------- live updates ----------
+
+function connect() {
+  const es = new EventSource('/api/events');
+  es.onopen = () => {
+    $('#conn-dot').classList.add('on');
+    refresh();
+  };
+  es.onerror = () => $('#conn-dot').classList.remove('on');
+  es.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.kind === 'task') {
+      const prev = state.tasks.find((t) => t.id === msg.task.id);
+      upsertTask(msg.task);
+      const runStateChanged = (prev?.status === 'running') !== (msg.task.status === 'running');
+      if (msg.task.id === state.selectedId && runStateChanged) {
+        select(msg.task.id); // run started or finished: reload to refresh its header line
+      }
+    } else if (msg.kind === 'run_event') appendLog(msg.taskId, msg.line);
+    else if (msg.kind === 'governor') {
+      state.governor = msg.state;
+      renderGovernor();
+    }
+  };
+}
+
+async function refresh() {
+  try {
+    const s = await api('GET', '/api/state');
+    Object.assign(state, { projects: s.projects, tasks: s.tasks, governor: s.governor });
+    renderProjects();
+    renderTaskList();
+    renderGovernor();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+setInterval(renderGovernor, 60_000); // keep "stale window" hints current
+refresh();
+connect();
