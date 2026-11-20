@@ -219,6 +219,9 @@ export class WorkerHub {
     for (const list of Object.values(networkInterfaces())) {
       for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) out.push(`http://${a.address}:${this.port}`);
     }
+    // Home-network addresses first: VPN adapters (Radmin, Hamachi…) use public-looking ranges.
+    const lan = (u: string) => /\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(u);
+    out.sort((a, b) => Number(lan(b)) - Number(lan(a)));
     return out.length ? out : [`http://127.0.0.1:${this.port}`];
   }
 
