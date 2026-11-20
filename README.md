@@ -9,15 +9,105 @@ Runs on a **Claude Pro subscription** through `claude -p` (no API key). Pro limi
 every session on the account, so the dispatcher keeps one LLM slot by default and the laptop
 only runs tests, which cost no tokens.
 
+## Свой проект через harness
+
+Короткая инструкция: как вести через диспетчерскую собственный проект с E2E-тестами.
+Подробности по каждой части — в разделах ниже.
+
+### 1. Подготовь репозиторий
+
+- **Git и базовая ветка.** Проект — git-репозиторий с базовой веткой (`main`). Каждая задача
+  получает свой worktree на ветке `task/<id>-<slug>`, созданной от базовой ветки в момент запуска
+  задачи. Агент видит **только закоммиченное**: незакоммиченные правки в основной папке проекта
+  в задачу не попадут.
+- **`CLAUDE.md` в корне проекта.** Агент читает его как обычный Claude Code. Опиши стек, структуру,
+  договорённости по стилю, что нельзя трогать. Это самый дешёвый способ получать правки «как у тебя».
+- **Playwright в корне репозитория.** Харнесс ищет `node_modules/@playwright/test` и
+  `playwright.config` в корне. Нужны `@playwright/test` в `devDependencies` и закоммиченный
+  lock-файл. Версия Playwright должна совпадать с установленными браузерами (`npx playwright install
+  chromium`; на ноутбуке воркер ставит их сам).
+- **`webServer` на `HARNESS_PORT`.** Каждый шард получает свой порт в `HARNESS_PORT`, иначе
+  параллельные шарды подерутся за один. Образец — [examples/demo-web/playwright.config.ts](examples/demo-web/playwright.config.ts):
+
+  ```ts
+  const port = Number(process.env.HARNESS_PORT ?? 5173);
+  export default defineConfig({
+    use: { baseURL: `http://127.0.0.1:${port}` },
+    retries: process.env.CI ? 1 : 0,
+    webServer: { command: 'npm run dev -- --port ' + port, url: `http://127.0.0.1:${port}`, reuseExistingServer: false },
+  });
+  ```
+
+- **Секреты и `.env`.** Worktree и ноутбук получают только то, что в git, поэтому `.env` там нет.
+  Дай тестовому режиму значения по умолчанию или закоммить `.env.example` и укажи в настройках
+  проекта команду установки вроде `npm ci && copy .env.example .env`. Настоящие ключи в репозиторий
+  не клади.
+- **Не только Node.** Если приложение на Python и т.п., тесты всё равно Playwright в корне, а
+  `webServer.command` поднимает приложение. Зависимости приложения добавь в команду установки
+  (`npm ci && pip install -r requirements.txt`); они нужны на каждой машине пула.
+- **Проверь до первой задачи**: `npx playwright test` в проекте проходит на базовой ветке.
+
+### 2. Подключи проект
+
+```bash
+npm start              # только этот ПК
+npm start -- --lan     # плюс ноутбук как воркер тестов
+```
+
+Открой http://127.0.0.1:4317 → *Подключить проект*: имя, путь к репозиторию, базовая ветка.
+Потом в карточке проекта:
+
+| Настройка | Что выбрать |
+|---|---|
+| *E2E-тесты* | включить, если в проекте есть Playwright |
+| шарды | 2 для одного ПК, 4 с ноутбуком; больше шардов, чем тестов, смысла нет |
+| ревью | включить для заметных изменений; каждое ревью — ещё одна сессия Claude |
+| авто-возвратов | сколько раз тесты и ревьюер могут сами вернуть задачу исполнителю (1–2) |
+| команда установки | пусто = `npm ci`; `npm install`, если агент может менять зависимости |
+| аргументы playwright | например `--project=chromium` или `--grep @smoke` |
+
+### 3. Ставь задачи
+
+- **Одна задача — одно логическое изменение.** В промпте: что сделать, где, критерии готовности,
+  что нельзя трогать («тесты не менять» / «добавь тест на …»). Мелкие задачи дешевле по лимитам
+  и проще в ревью.
+- Задачи идут по очереди: исполнитель → тесты (шарды на ПК и ноутбуке) → ревьюер → ты. Упавшие
+  тесты и замечания blocker/major возвращаются исполнителю сами, без тебя.
+- Следи во вкладках задачи: *Лог* (что делает агент), *Доска* (передачи, ревью, отчёт тестов со
+  ссылкой на HTML-отчёт Playwright), *Diff*.
+- Решение за тобой:
+  - *Смержить* — `--no-ff` в базовую ветку. Основная папка проекта должна стоять на базовой ветке
+    без незакоммиченных правок. **Push на GitHub делаешь сам**: harness ничего не пушит.
+  - *Доработать* — напиши, что не так; исполнитель продолжит в той же сессии.
+  - *Отклонить* — ветка и worktree удаляются.
+- Задачи, начатые от одной и той же версии базовой ветки, могут конфликтовать при слиянии:
+  связанные изменения ставь последовательно, после мержа предыдущей.
+
+### 4. Береги лимиты Pro
+
+- Лимиты общие с твоими обычными сессиями Claude. Регулятор в шапке ставит очередь на паузу
+  при 85% пятичасового и 90% недельного окна; есть ручная пауза.
+- Тесты лимиты не тратят, ревью — тратит. Для простых проектов выключай ревью, авто-возвратов
+  ставь 1. Модель по умолчанию — Sonnet ([config.ts](packages/dispatcher/src/config.ts)).
+
+### Что пока не умеет
+
+- У агентов нет терминала: они не ставят пакеты, не запускают приложение и тесты. Тесты запускает
+  harness и возвращает агенту результат. Если задача требует новый пакет, агент меняет только
+  `package.json` — поставь команду установки `npm install`, иначе `npm ci` упадёт на lock-файле.
+- Только Playwright; Vitest и pytest — этап 6.
+- Шарды делятся по числу тестов, а не по времени (этап 5).
+- Одна задача с агентом за раз (`MAX_LLM_SLOTS = 1`).
+
 ## Layout
 
 | Path | What | Stage |
 |---|---|---|
 | `packages/core` | shared types, handoff schema | 0 |
-| `packages/dispatcher` | slots (worktrees), agent runner (`claude -p` stream-json), SQLite state | 0 |
+| `packages/dispatcher` | queue, slots (worktrees), agent runner, governor, test coordinator, worker hub, SQLite state | 0–4 |
 | `packages/web` | dispatcher web UI | 1 |
 | `packages/blackboard` | MCP server for role handoffs | 2 |
-| `packages/runners` | Playwright / Vitest / pytest adapters | 3 |
+| `packages/runners` | test runner adapters: Playwright (Vitest / pytest in stage 6) | 3 |
 | `packages/worker` | remote test worker (the laptop) | 4 |
 | `roles/` | system prompts per role | 2 |
 | `.harness/` | runtime state: `state.db`, slots, sandbox repo (git-ignored) | — |
@@ -27,12 +117,15 @@ only runs tests, which cost no tokens.
 
 - Node 24+ (uses built-in `node:sqlite` and native TypeScript type stripping, no build step)
 - Git, Claude Code CLI logged in with a claude.ai account (`claude auth status`)
+- For E2E tests: Playwright browsers matching the project's Playwright version (`npx playwright install chromium`)
 
 ## Dispatcher (stage 1)
 
 ```bash
+npm install
 npm start           # http://127.0.0.1:4317
-npm test
+npm start -- --lan  # same, plus test workers from the LAN on port 4318 (stage 4)
+npm test            # unit tests
 ```
 
 - **Queue**: tasks run one at a time (`MAX_LLM_SLOTS = 1`), each in its own worktree
@@ -65,7 +158,8 @@ implementer --submit_handoff--> reviewer --approve----------------------> you (m
 - Per project in the UI: review on/off and the number of automatic rounds. Each review round is
   another Claude session, so turn it off for trivial projects to save Pro limits.
 - Role prompts: [roles/implementer.md](roles/implementer.md), [roles/reviewer.md](roles/reviewer.md).
-- No shell for agents yet: they cannot install packages or run tests until stage 3.
+- Agents have no shell: they cannot install packages, start the app or run tests. The harness
+  runs the tests (stage 3) and posts the results to the board.
 
 ## E2E tests in the pipeline (stage 3)
 
@@ -135,11 +229,11 @@ removed from the child environment so the CLI always uses the subscription login
 
 ## Stages
 
-0. Spike: worktree + `claude -p` + SQLite.
-1. Queue, one slot, budget governor (pauses on Pro limits), minimal web UI.
-2. Blackboard MCP + role pipeline (implementer → reviewer first).
-3. Playwright shards locally, merged reports.
-4. Worker on the laptop (Windows service, WebSocket, heartbeat, reassignment).
+0. ✅ Spike: worktree + `claude -p` + SQLite.
+1. ✅ Queue, one slot, budget governor (pauses on Pro limits), minimal web UI.
+2. ✅ Blackboard MCP + role pipeline (implementer → reviewer first).
+3. ✅ Playwright shards locally, merged reports.
+4. ✅ Worker on the laptop (logon task, WebSocket, heartbeat, reassignment).
 5. Shard balancing by duration history, flaky retries.
 6. Vitest / pytest adapters, project templates.
 

@@ -1,6 +1,6 @@
 // Defaults tuned for a Claude Pro subscription: Sonnet, bounded turns, file tools only.
-// Shell access (Bash) is off for now: agents cannot run installs or tests until stage 3 adds
-// a controlled test runner.
+// Shell access (Bash) is off: agents cannot run installs or tests; the harness runs the tests
+// itself (tester step) and posts the results to the board.
 
 import type { PipelineRole } from '@harness/core';
 
