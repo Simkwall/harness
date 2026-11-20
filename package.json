@@ -15,10 +15,12 @@
     "test": "node --test \"packages/*/test/**/*.test.ts\"",
     "demo:setup": "node packages/dispatcher/src/setup-demo.ts",
     "spike": "node packages/dispatcher/src/spike.ts",
-    "spike:dry": "node packages/dispatcher/src/spike.ts --dry-run"
+    "spike:dry": "node packages/dispatcher/src/spike.ts --dry-run",
+    "worker": "node packages/worker/src/main.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.2",
     "typescript": "^5.9.0"
   }
 }

@@ -1,6 +1,7 @@
 // Playwright adapter: one shard per call, JSON + blob reporters, HTML report merged from blobs.
 
-import { existsSync, mkdirSync, readFileSync, copyFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { basename, resolve } from 'node:path';
 import type { ShardResult, ShardSpec, TestFailure, TestReportPayload, TestTiming } from '@harness/core';
 import { runProcess } from './process.ts';
@@ -56,6 +57,12 @@ export async function runPlaywrightShard(
   opts: { signal?: AbortSignal; onLine?: (line: string) => void } = {},
 ): Promise<ShardResult> {
   mkdirSync(job.outDir, { recursive: true });
+  // A web server left over from a crashed run would make Playwright refuse to start.
+  const basePort = await freeBasePort(job.basePort, job.shard.index);
+  if (basePort !== job.basePort) {
+    opts.onLine?.(`port ${job.basePort + job.shard.index} is busy, using ${basePort + job.shard.index}`);
+    job = { ...job, basePort };
+  }
   let inv;
   try {
     inv = shardInvocation(job);
@@ -85,6 +92,28 @@ export async function runPlaywrightShard(
     blobFile: existsSync(blob) ? blob : null,
     outputTail: r.tail,
   });
+}
+
+function portInUse(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const s = connect({ port, host: '127.0.0.1' });
+    const end = (busy: boolean) => {
+      s.destroy();
+      done(busy);
+    };
+    s.once('connect', () => end(true));
+    s.once('error', () => end(false));
+    s.setTimeout(500, () => end(false));
+  });
+}
+
+/** basePort, or basePort + k*100 for the first k whose shard port nobody listens on. */
+export async function freeBasePort(basePort: number, index: number): Promise<number> {
+  for (let k = 0; k < 20; k++) {
+    const base = basePort + k * 100;
+    if (!(await portInUse(base + index))) return base;
+  }
+  return basePort;
 }
 
 // ---- JSON report parsing ----
@@ -256,13 +285,39 @@ export async function mergeHtmlReport(opts: {
   const blobDir = resolve(opts.workDir, 'all-blobs');
   mkdirSync(blobDir, { recursive: true });
   for (const f of blobs) copyFileSync(f, resolve(blobDir, basename(f)));
-  const r = await runProcess({
-    command: process.execPath,
-    args: [findPlaywrightCli(opts.cwd), 'merge-reports', '--reporter=html', blobDir],
-    cwd: opts.cwd,
-    env: { PLAYWRIGHT_HTML_OUTPUT_DIR: opts.htmlDir, PLAYWRIGHT_HTML_OPEN: 'never', FORCE_COLOR: '0' },
-    timeoutMs: 5 * 60_000,
-    onLine: opts.onLine,
-  });
+  const merge = (extra: string[]) =>
+    runProcess({
+      command: process.execPath,
+      args: [findPlaywrightCli(opts.cwd), 'merge-reports', '--reporter=html', ...extra, blobDir],
+      cwd: opts.cwd,
+      env: { PLAYWRIGHT_HTML_OUTPUT_DIR: opts.htmlDir, PLAYWRIGHT_HTML_OPEN: 'never', FORCE_COLOR: '0' },
+      timeoutMs: 5 * 60_000,
+      onLine: opts.onLine,
+    });
+  let r = await merge([]);
+  if (r.exitCode !== 0) {
+    // Shards from different machines carry different absolute test dirs; Playwright refuses to
+    // merge them unless a merge config names one testDir. Use the one inside this checkout.
+    const testDir = pickMergeTestDir(r.tail, opts.cwd);
+    if (testDir) {
+      const config = resolve(opts.workDir, 'merge.config.mjs');
+      writeFileSync(config, `export default { testDir: ${JSON.stringify(testDir)} };\n`);
+      r = await merge([`--config=${config}`]);
+    }
+  }
   return r.exitCode === 0 && existsSync(resolve(opts.htmlDir, 'index.html')) ? opts.htmlDir : null;
+}
+
+/** From Playwright's "Found directories:" error, the test dir that belongs to the local checkout. */
+export function pickMergeTestDir(output: string, cwd: string): string | null {
+  const at = output.indexOf('Found directories:');
+  if (at < 0) return null;
+  const dirs = output
+    .slice(at)
+    .split(/\r?\n/)
+    .slice(1)
+    .map((l) => l.trim())
+    .filter((l) => /^([a-zA-Z]:[\\/]|\/)/.test(l));
+  const root = resolve(cwd).toLowerCase();
+  return dirs.find((d) => resolve(d).toLowerCase().startsWith(root)) ?? dirs[0] ?? null;
 }

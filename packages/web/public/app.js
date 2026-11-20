@@ -15,7 +15,7 @@ const KIND = { handoff: 'передача', review: 'ревью', feedback: 'ф�
 const TEST_STATUS = { passed: 'прошли', failed: 'упали', error: 'ошибка запуска' };
 const VERDICT = { approve: 'одобрено', changes_requested: 'нужны правки' };
 
-const state = { projects: [], tasks: [], governor: null, selectedId: null, tab: 'log', board: [], openProjects: new Set() };
+const state = { projects: [], tasks: [], governor: null, workers: [], hub: null, selectedId: null, tab: 'log', board: [], openProjects: new Set() };
 const $ = (sel) => document.querySelector(sel);
 
 function el(tag, attrs = {}, ...children) {
@@ -427,6 +427,99 @@ function appendLog(taskId, line) {
   if (atBottom) log.scrollTop = log.scrollHeight;
 }
 
+// ---------- test workers ----------
+
+function ago(iso) {
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  return s < 60 ? `${s} с назад` : `${Math.round(s / 60)} мин назад`;
+}
+
+function renderWorkers() {
+  const list = state.workers.length
+    ? state.workers.map((w) =>
+        el(
+          'li',
+          { class: 'worker-row' },
+          el('span', { class: `dot ${w.kind === 'local' || Date.now() - new Date(w.lastSeen).getTime() < 30_000 ? 'on' : ''}` }),
+          el('span', { class: 'w-name' }, w.name),
+          el('span', { class: 'w-load', title: 'Шардов сейчас / одновременно' }, `${w.active}/${w.capacity}`),
+          el(
+            'span',
+            { class: 'w-meta' },
+            w.kind === 'local' ? 'локально' : [w.address, w.platform, `связь ${ago(w.lastSeen)}`].filter(Boolean).join(' · '),
+          ),
+        ),
+      )
+    : [el('li', { class: 'muted' }, 'Нет воркеров: тесты будут ждать подключения.')];
+  $('#worker-list').replaceChildren(...list);
+}
+
+function renderWorkerConnect() {
+  const hub = state.hub;
+  const body = $('#worker-connect-body');
+  if (!hub) return body.replaceChildren(el('p', { class: 'muted' }, 'Загрузка…'));
+  const url = hub.urls[0] ?? '';
+  // -ExecutionPolicy Bypass applies to this one run only; Windows blocks local scripts by default.
+  const cmd = (token) => `powershell -ExecutionPolicy Bypass -File .\\packages\\worker\\setup.ps1 -Url ${url} -Token ${token} -Name laptop`;
+  const copy = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Скопировано');
+    } catch {
+      toast('Не удалось скопировать', true);
+    }
+  };
+  body.replaceChildren(
+    hub.lan
+      ? el('p', { class: 'muted' }, 'Диспетчер принимает воркеров из сети: ', el('code', {}, hub.urls.join(', ')))
+      : el(
+          'p',
+          { class: 'warn-text' },
+          'Сейчас воркеры принимаются только с этого ПК. Перезапусти диспетчер с ',
+          el('code', {}, 'npm start -- --lan'),
+          ', чтобы ноутбук смог подключиться.',
+        ),
+    el('p', { class: 'muted' }, 'На ноутбуке в папке harness (PowerShell):'),
+    el('pre', { class: 'cmd' }, cmd('<токен>')),
+    el(
+      'div',
+      { class: 'actions' },
+      el('button', { class: 'btn', type: 'button', onclick: () => copy(cmd(hub.token)) }, 'Скопировать команду с токеном'),
+      el(
+        'button',
+        {
+          class: 'btn danger',
+          type: 'button',
+          title: 'Отключит все воркеры; на ноутбуке нужно будет снова запустить setup.ps1',
+          onclick: async () => {
+            if (!confirm('Сменить токен? Подключённые воркеры отключатся.')) return;
+            try {
+              const r = await api('POST', '/api/workers/rotate-token');
+              state.hub.token = r.token;
+              renderWorkerConnect();
+            } catch (e) {
+              toast(e.message, true);
+            }
+          },
+        },
+        'Сменить токен',
+      ),
+    ),
+  );
+}
+
+async function loadWorkers() {
+  try {
+    const w = await api('GET', '/api/workers');
+    state.workers = w.workers;
+    state.hub = { token: w.token, urls: w.urls, lan: w.lan };
+    renderWorkers();
+    renderWorkerConnect();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
 // ---------- live updates ----------
 
 function connect() {
@@ -454,6 +547,10 @@ function connect() {
         $('#board')?.append(renderBoardEntry(msg.entry));
       }
     }
+    else if (msg.kind === 'workers') {
+      state.workers = msg.workers;
+      renderWorkers();
+    }
     else if (msg.kind === 'governor') {
       state.governor = msg.state;
       renderGovernor();
@@ -468,6 +565,7 @@ async function refresh() {
     renderProjects();
     renderTaskList();
     renderGovernor();
+    loadWorkers();
   } catch (e) {
     toast(e.message, true);
   }

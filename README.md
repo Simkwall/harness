@@ -18,9 +18,10 @@ only runs tests, which cost no tokens.
 | `packages/web` | dispatcher web UI | 1 |
 | `packages/blackboard` | MCP server for role handoffs | 2 |
 | `packages/runners` | Playwright / Vitest / pytest adapters | 3 |
-| `packages/worker` | test worker for the pool (PC + laptop) | 3–4 |
+| `packages/worker` | remote test worker (the laptop) | 4 |
 | `roles/` | system prompts per role | 2 |
 | `.harness/` | runtime state: `state.db`, slots, sandbox repo (git-ignored) | — |
+| `.harness-worker/` | worker state on the laptop: config, checkouts (git-ignored) | — |
 
 ## Requirements
 
@@ -81,8 +82,8 @@ npm run demo:setup   # registers examples/demo-web (counter + 9 Playwright tests
 - Per project in the UI: *E2E-тесты* on/off, number of shards, install command (default `npm ci`
   when `node_modules` is missing in the worktree), extra `playwright test` arguments.
 - The coordinator ([test-coordinator.ts](packages/dispatcher/src/test-coordinator.ts)) hands shards
-  to workers as capacity frees up. Stage 3 has one worker, this PC (`HARNESS_LOCAL_SHARDS`, default 2);
-  stage 4 adds the laptop behind the same `TestWorker` interface.
+  to workers as capacity frees up. This PC runs `HARNESS_LOCAL_SHARDS` shards at a time (default 2);
+  the laptop joins in stage 4.
 - Each shard runs `playwright test --shard=i/N --reporter=json,blob` in the task worktree and gets
   its own `HARNESS_PORT`; make the app's `webServer` listen on it so parallel shards do not clash
   (see [examples/demo-web/playwright.config.ts](examples/demo-web/playwright.config.ts)).
@@ -93,6 +94,32 @@ npm run demo:setup   # registers examples/demo-web (counter + 9 Playwright tests
 - A return round in which the implementer changed nothing goes straight to you.
 - Per-test durations are stored in `test_timings` for duration-based shard balancing (stage 5).
 - Playwright version must match the browsers installed on each machine (`npx playwright install`).
+
+## Laptop in the worker pool (stage 4)
+
+```
+             dispatcher (PC)                                 laptop
+  TestCoordinator ── WorkerPool ── LocalWorker (this PC)
+                          └─────── RemoteWorker <── WebSocket :4318 ── npm run worker
+                                         bundle (git) ──────────────>  checkout + npm ci
+                                         <────────────── result + blob report
+```
+
+```bash
+npm start -- --lan     # also listen for test workers on the LAN, port 4318
+```
+
+- Shards go to whichever machine has free capacity (*Воркеры тестов* in the UI shows each
+  machine, its load and last heartbeat). `HARNESS_LOCAL_SHARDS=0` leaves all shards to the laptop.
+- The laptop gets the commit as a git bundle from the dispatcher, so nothing is pushed anywhere and
+  it needs no repository access. Its shard blobs are uploaded back and merged into the same HTML
+  report (the merge passes a common `testDir`, since paths differ between machines).
+- A worker that disconnects or misses heartbeats for 35 s loses its shards to other workers
+  (each shard is reassigned at most twice). With no worker capacity at all a run waits 2 minutes.
+- Only the worker listener is exposed to the LAN. Every request needs the worker token (shown in
+  the UI, rotatable); the dispatcher UI and its API stay on localhost. Traffic is plain HTTP on
+  your Wi-Fi.
+- Laptop setup: [packages/worker/README.md](packages/worker/README.md).
 
 ## Stage 0 spike
 

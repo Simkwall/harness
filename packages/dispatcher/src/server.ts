@@ -8,6 +8,7 @@ import type { Dispatcher } from './dispatcher.ts';
 import type { Governor } from './governor.ts';
 import { HARNESS_ROOT, TEST_RUNS_DIR } from './paths.ts';
 import { branchExists, isGitRepo } from './slots.ts';
+import type { WorkerHub } from './worker-hub.ts';
 
 const WEB_DIR = resolve(HARNESS_ROOT, 'packages', 'web', 'public');
 const STATIC: Record<string, { file: string; type: string }> = {
@@ -22,6 +23,7 @@ interface Deps {
   bus: Bus;
   governor: Governor;
   dispatcher: Dispatcher;
+  hub: WorkerHub;
   host: string;
   port: number;
 }
@@ -78,7 +80,17 @@ async function route(d: Deps, req: IncomingMessage, res: ServerResponse, url: UR
       tasks: d.store.listTasks(),
       governor: d.governor.state(),
       running: d.dispatcher.runningCount(),
+      workers: d.dispatcher.pool.info(),
     });
+  }
+
+  // Connection details for the laptop. The UI is localhost-only, so showing the token here is fine.
+  if (m === 'GET' && pathname === '/api/workers') {
+    return sendJson(res, 200, { workers: d.dispatcher.pool.info(), token: d.hub.token(), urls: d.hub.urls(), lan: d.hub.host !== '127.0.0.1' });
+  }
+  if (m === 'POST' && pathname === '/api/workers/rotate-token') {
+    d.hub.rotateToken();
+    return sendJson(res, 200, { token: d.hub.token() });
   }
 
   if (m === 'POST' && pathname === '/api/projects') {

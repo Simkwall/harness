@@ -7,8 +7,9 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@harness/core": "*",
     "@harness/blackboard": "*",
-    "@harness/runners": "*"
+    "@harness/core": "*",
+    "@harness/runners": "*",
+    "ws": "^8.23.0"
   }
 }

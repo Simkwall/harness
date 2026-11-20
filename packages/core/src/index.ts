@@ -77,7 +77,54 @@ export type BusMessage =
   | { kind: 'task'; task: Task }
   | { kind: 'run_event'; taskId: number; runId: number; line: string }
   | { kind: 'governor'; state: GovernorState }
-  | { kind: 'board'; entry: BoardEntry };
+  | { kind: 'board'; entry: BoardEntry }
+  | { kind: 'workers'; workers: WorkerInfo[] };
+
+// ---- test worker pool: this PC + remote machines (the laptop) ----
+
+export interface WorkerInfo {
+  /** Unique per connection. */
+  id: string;
+  name: string;
+  kind: 'local' | 'remote';
+  capacity: number;
+  /** Shards running right now. */
+  active: number;
+  address: string | null;
+  connectedAt: string;
+  lastSeen: string;
+  platform?: string;
+}
+
+export const WORKER_PROTOCOL = 1;
+
+/** One shard sent to a remote worker. The worker fetches the commit as a git bundle. */
+export interface RemoteShardJob {
+  jobId: string;
+  testRunId: number;
+  projectId: number;
+  projectName: string;
+  /** Branch carried by the bundle, and the commit to test on it. */
+  branch: string;
+  commitSha: string | null;
+  shard: ShardSpec;
+  extraArgs: string[];
+  basePort: number;
+  installCommand: string | null;
+  timeoutMs: number;
+}
+
+export type ToWorker =
+  | { type: 'welcome'; workerId: string; heartbeatMs: number }
+  | { type: 'job'; job: RemoteShardJob }
+  | { type: 'cancel'; jobId: string }
+  | { type: 'ping' };
+
+export type FromWorker =
+  | { type: 'hello'; token: string; name: string; capacity: number; protocol: number; platform: string }
+  | { type: 'log'; jobId: string; line: string }
+  | { type: 'result'; jobId: string; result: ShardResult }
+  | { type: 'pong' };
 
 // ---- blackboard: structured handoffs between role sessions instead of copy-paste ----
 

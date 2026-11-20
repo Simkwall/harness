@@ -12,6 +12,9 @@
     },
     {
       "path": "packages/dispatcher"
+    },
+    {
+      "path": "packages/worker"
     }
   ]
 }

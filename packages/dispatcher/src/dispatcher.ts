@@ -28,7 +28,7 @@ import {
   type Decision,
 } from './pipeline.ts';
 import { branchDiff, commitSlot, createSlot, deleteBranch, mergeIntoBase, removeSlot } from './slots.ts';
-import { LocalWorker, TestCoordinator, type TestWorker } from './test-coordinator.ts';
+import { LocalWorker, TestCoordinator, WorkerPool } from './test-coordinator.ts';
 
 const TICK_MS = 2_000;
 const CONTINUE_PROMPT = 'You were interrupted by a usage limit. Continue the task from where you stopped.';
@@ -59,6 +59,7 @@ export class Dispatcher {
   private readonly testing = new Map<number, AbortController>();
   private readonly grants = new Map<string, RunGrant>();
   private readonly tests: TestCoordinator;
+  readonly pool: WorkerPool;
   private timer: NodeJS.Timeout | null = null;
   private ticking = false;
   private readonly store: Store;
@@ -73,14 +74,16 @@ export class Dispatcher {
     governor: Governor;
     apiUrl: string;
     maxSlots?: number;
-    testWorkers?: TestWorker[];
+    /** Test machines; defaults to this PC only. */
+    pool?: WorkerPool;
   }) {
     this.store = opts.store;
     this.bus = opts.bus;
     this.governor = opts.governor;
     this.apiUrl = opts.apiUrl;
     this.maxSlots = opts.maxSlots ?? MAX_LLM_SLOTS;
-    this.tests = new TestCoordinator(opts.testWorkers ?? [new LocalWorker(LOCAL_TEST_CAPACITY)]);
+    this.pool = opts.pool ?? new WorkerPool([new LocalWorker(LOCAL_TEST_CAPACITY)]);
+    this.tests = new TestCoordinator(this.pool);
   }
 
   start(): void {
@@ -413,6 +416,9 @@ export class Dispatcher {
 
       const { report, results } = await this.tests.run({
         testRunId,
+        projectId: project.id,
+        projectName: project.name,
+        branch: slot.branch,
         cwd: slot.path,
         shards: project.testShards,
         extraArgs: project.testArgs ? project.testArgs.split(/\s+/).filter(Boolean) : [],

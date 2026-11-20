@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ShardResult } from '@harness/core';
-import { mergeShardResults, parsePlaywrightJson, type PwReport } from '../src/playwright.ts';
+import { mergeShardResults, parsePlaywrightJson, pickMergeTestDir, type PwReport } from '../src/playwright.ts';
 
 const meta = { shard: { index: 1, total: 2 }, worker: 'local', exitCode: 1, durationMs: 1200, blobFile: null };
 
@@ -68,4 +68,17 @@ test('merge: any error wins over failures, counts are summed', () => {
   assert.deepEqual(merged.shards.map((s) => s.index), [1, 2]);
   const withError = mergeShardResults([base, { ...ok, status: 'error', error: 'boom' }], { wallMs: 1, reportUrl: null, commitSha: null });
   assert.equal(withError.status, 'error');
+});
+
+test('merge across machines: picks the test dir of the local checkout', () => {
+  const local = String.raw`C:\slop\harness\.harness\slots\p3-t4`;
+  const out = [
+    'Error: Blob reports contain different root directories:',
+    'Found directories:',
+    String.raw`C:\Users\me\.harness-worker\checkouts\p3-demo\tests`,
+    `${local}\\tests`,
+    '    at mergeConfigureEvents (index.js:1:1)',
+  ].join('\n');
+  assert.equal(pickMergeTestDir(out, local), `${local}\\tests`);
+  assert.equal(pickMergeTestDir('some other error', '.'), null);
 });

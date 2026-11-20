@@ -7,3 +7,5 @@ export * from './governor.ts';
 export * from './pipeline.ts';
 export * from './paths.ts';
 export * from './slots.ts';
+export * from './test-coordinator.ts';
+export * from './worker-hub.ts';
