@@ -1,0 +1,7 @@
+{
+  "name": "@harness/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Stage 3-4: test worker for the pool; runs on this PC and on the laptop, pulls shards over WebSocket, fetches the commit from GitHub."
+}

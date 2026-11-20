@@ -1,0 +1,7 @@
+{
+  "name": "@harness/blackboard",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Stage 2: MCP server (stdio) given to every agent session; structured handoffs between roles instead of copy-paste."
+}

@@ -1,0 +1,7 @@
+{
+  "name": "@harness/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Stage 1+: dispatcher web UI: slots, live logs, blackboard, test shards, gate and merge buttons."
+}

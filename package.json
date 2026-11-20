@@ -1,0 +1,21 @@
+{
+  "name": "harness",
+  "private": true,
+  "type": "module",
+  "description": "Headless Claude Code harness: dispatcher, worktree slots, blackboard handoffs, sharded test worker pool.",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc -b",
+    "spike": "node packages/dispatcher/src/spike.ts",
+    "spike:dry": "node packages/dispatcher/src/spike.ts --dry-run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+*.tsbuildinfo
+
+# runtime state: SQLite DB, slots (git worktrees), sandbox repos, logs
+.harness/
+
+# test artefacts
+test-results/
+playwright-report/
+blob-report/
+
+.env
+.env.*
+!.env.example
