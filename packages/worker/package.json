@@ -2,6 +2,7 @@
   "name": "@harness/worker",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Test worker for the pool: runs on the laptop, pulls Playwright shards from the dispatcher over WebSocket, fetches the commit as a git bundle.",
   "dependencies": {

@@ -1,6 +1,7 @@
 {
   "name": "harness",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Headless Claude Code harness: dispatcher, worktree slots, blackboard handoffs, sharded test worker pool.",
   "workspaces": [

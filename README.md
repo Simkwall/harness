@@ -9,6 +9,11 @@ Runs on a **Claude Pro subscription** through `claude -p` (no API key). Pro limi
 every session on the account, so the dispatcher keeps one LLM slot by default and the laptop
 only runs tests, which cost no tokens.
 
+> **Not affiliated with Anthropic.** This is an independent personal project. It drives the
+> official `claude` CLI that you install and sign in to yourself, on your own account. You are
+> responsible for following [Anthropic's terms](https://www.anthropic.com/legal) for your plan;
+> the governor keeps usage inside your plan's limits, it does not get around them.
+
 ## Свой проект через harness
 
 Короткая инструкция: как вести через диспетчерскую собственный проект с E2E-тестами.
@@ -238,3 +243,7 @@ removed from the child environment so the CLI always uses the subscription login
 6. Vitest / pytest adapters, project templates.
 
 Merges always go through a human.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

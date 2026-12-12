@@ -2,6 +2,7 @@
   "name": "@harness/runners",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Test runner adapters (Playwright first): run one shard, parse its report, merge shard reports. Used by every worker in the pool.",
   "exports": {
